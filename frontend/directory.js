@@ -6,6 +6,8 @@ const statuses = {
   active: 'Активный',
   inactive: 'Неактивный',
   archived: 'Архивный',
+  suspended: 'Приостановлен',
+  terminated: 'Уволен',
 }
 
 function matchesSearch(name, query) {
@@ -78,6 +80,7 @@ function employeeRow(row, employee) {
   )
   row.lastElementChild.append(previewButton(name, [
     ['ID', id],
+    ['Статус', statuses[employee.status] ?? employee.status],
     ['Основной филиал', locationName],
     ['Должность', positionName],
   ]))
@@ -124,8 +127,8 @@ export function renderEmployees(page, actionBar) {
   function update() {
     const filtered = employees.filter((employee) => (
       matchesSearch(employee.full_name, input.value)
-      && (!byLocation.value || String(employee.primary_location?.id) === byLocation.value)
-      && (!byPosition.value || String(employee.primary_position?.id) === byPosition.value)
+      && (!byLocation.value || (employee.locations ?? []).some(({ id }) => String(id) === byLocation.value))
+      && (!byPosition.value || (employee.positions ?? []).some(({ id }) => String(id) === byPosition.value))
     ))
     const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize))
     currentPage = Math.min(currentPage, lastPage)
@@ -155,25 +158,69 @@ export function renderEmployees(page, actionBar) {
     currentPage += 1
     update()
   })
-  refresh.addEventListener('click', () => {
-    employees = directory.getEmployees()
-    update()
-    refreshStatus.textContent = 'Список сотрудников обновлён.'
+  refreshStatus.className = 'directory-message'
+  refresh.addEventListener('click', async () => {
+    refresh.disabled = true
+    refreshStatus.textContent = 'Обновляем справочник…'
+    try {
+      await directory.load({ force: true })
+      employees = directory.getEmployees()
+      refillSelect(byLocation, 'По филиалу', directory.getLocations())
+      refillSelect(byPosition, 'По должности', directory.getPositions())
+      update()
+      refreshStatus.textContent = updatedMessage()
+    } catch (error) {
+      employees = directory.getEmployees()
+      update()
+      refreshStatus.textContent = error.message
+    } finally { refresh.disabled = false }
   })
 
+  refreshStatus.textContent = updatedMessage()
   update()
 }
 
 export function renderLocations(page, actionBar) {
   const { wrapper, input } = searchField('Поиск по названию филиала')
-  actionBar.append(wrapper)
+  const refresh = element('button', 'primary-button refresh', 'Обновить')
+  refresh.type = 'button'
+  actionBar.append(wrapper, refresh)
   const table = directoryTable(page, 'location-table', ['Филиал', 'Статус', 'Адрес'])
-  const locations = directory.getLocations()
+  let locations = directory.getLocations()
+  const refreshStatus = element('p', 'directory-message', updatedMessage())
+  refreshStatus.setAttribute('role', 'status')
+  page.append(refreshStatus)
 
   function update() {
     renderRows(table, locations.filter(({ name }) => matchesSearch(name, input.value)), locationRow)
   }
 
   input.addEventListener('input', update)
+  refresh.addEventListener('click', async () => {
+    refresh.disabled = true
+    refreshStatus.textContent = 'Обновляем справочник…'
+    try {
+      await directory.load({ force: true })
+      locations = directory.getLocations()
+      update()
+      refreshStatus.textContent = updatedMessage()
+    } catch (error) {
+      locations = directory.getLocations()
+      update()
+      refreshStatus.textContent = error.message
+    } finally { refresh.disabled = false }
+  })
   update()
+}
+
+function updatedMessage() {
+  const timestamp = directory.getSyncedAt()
+  return timestamp ? 'Данные ClearBarn · обновлены ' + new Date(timestamp).toLocaleString('ru') : ''
+}
+
+function refillSelect(select, label, choices) {
+  const previous = select.value
+  select.replaceChildren(new Option(label, ''), ...choices.map(({ id, name }) => new Option(name, String(id))))
+  select.disabled = choices.length === 0
+  select.value = choices.some(({ id }) => String(id) === previous) ? previous : ''
 }

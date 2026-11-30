@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
+import { isLocalRequest, proxyDirectory } from './local-proxy.mjs'
 
 const port = Number(process.env.PORT ?? 5173)
 const pages = new Set(['/', '/employees', '/locations', '/journals', '/templates'])
@@ -13,6 +14,10 @@ const contentTypes = {
 }
 
 createServer(async (request, response) => {
+  if (!isLocalRequest(request, port)) {
+    response.writeHead(403, { 'Cache-Control': 'no-store' }).end()
+    return
+  }
   if (!['GET', 'HEAD'].includes(request.method)) {
     response.writeHead(405, { Allow: 'GET, HEAD' }).end()
     return
@@ -20,6 +25,10 @@ createServer(async (request, response) => {
 
   const path = request.url.split('?')[0]
   const route = path.replace(/\/$/, '') || '/'
+  if (route === '/api/v1/directory') {
+    await proxyDirectory(request, response)
+    return
+  }
   if (route === '/builder') {
     response.writeHead(302, { Location: '/templates', 'Cache-Control': 'no-store' }).end()
     return

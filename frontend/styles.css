@@ -111,6 +111,7 @@ a.nav-link:hover { background: #f5faf7; }
 .search-field input:disabled::placeholder { color: #777; }
 
 .employee-filters { display: grid; justify-items: start; gap: 5px; }
+.directory-message { margin: 20px 0; color: var(--muted); font-size: 14px; }
 .filter-field { position: relative; max-width: 100%; }
 .filter-field .icon {
   position: absolute;
