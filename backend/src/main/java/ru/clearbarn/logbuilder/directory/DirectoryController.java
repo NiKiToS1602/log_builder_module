@@ -1,0 +1,71 @@
+package ru.clearbarn.logbuilder.directory;
+
+import io.swagger.v3.oas.annotations.Parameter;
+import jakarta.servlet.http.HttpServletRequest;
+import java.time.Instant;
+import java.util.List;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+import ru.clearbarn.logbuilder.access.JournalAccess;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
+
+@RestController
+class DirectoryController {
+    record DirectoryView(List<JsonNode> employees, List<JsonNode> locations, Instant syncedAt) { }
+
+    private final JdbcTemplate sql;
+    private final JsonMapper json;
+    private final ObjectProvider<LocalDirectoryPreview> preview;
+
+    DirectoryController(JdbcTemplate sql, JsonMapper json, ObjectProvider<LocalDirectoryPreview> preview) {
+        this.sql = sql;
+        this.json = json;
+        this.preview = preview;
+    }
+
+    @GetMapping("/api/v1/directory")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    ResponseEntity<DirectoryView> directory(
+            @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+            HttpServletRequest request) {
+        if (access == null) {
+            var local = preview.getIfAvailable();
+            access = local == null ? null : local.authenticate(request.getHeader("Authorization"));
+        }
+        if (access == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Требуется вход.");
+        if (access.role() != JournalAccess.Role.OWNER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Полный справочник доступен владельцу организации.");
+        }
+        long organization = access.organizationId();
+        var checkpoints = sql.query("""
+            select updated_at from directory_sync_checkpoint where organization_id=?
+            """, (row, index) -> row.getTimestamp(1).toInstant(), organization);
+        if (checkpoints.size() != 2) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Справочник ещё загружается.");
+        }
+        var locations = sql.query("""
+            select source_payload::text from directory_location
+            where organization_id=? and is_removed=false and source_payload is not null
+            order by lower(name), location_id
+            """, (row, index) -> json.readTree(row.getString(1)), organization);
+        var employees = sql.query("""
+            select source_payload::text from directory_member
+            where organization_id=? and is_removed=false and source_payload is not null
+            order by lower(full_name), member_uid
+            """, (row, index) -> json.readTree(row.getString(1)), organization);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("Pragma", "no-cache")
+            .body(new DirectoryView(employees, locations, checkpoints.stream().min(Instant::compareTo).orElseThrow()));
+    }
+}
