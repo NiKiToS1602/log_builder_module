@@ -41,7 +41,6 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -87,7 +86,6 @@ class SignInTests {
     @Autowired Fixture fixture;
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate sql;
-    @Autowired TransactionTemplate tx;
     @Autowired JsonMapper mapper;
     @LocalServerPort int port;
     private final MockHttpSession session = new MockHttpSession();
@@ -202,21 +200,21 @@ class SignInTests {
     }
 
     @Test
-    void enforcesFreshAccessAndCsrfOnActualJournalWrites() throws Exception {
-        UUID template = UUID.randomUUID();
-        tx.executeWithoutResult(t -> {
-            sql.update("insert into directory_member(organization_id,member_uid,full_name,status) values (42,?,'Test','active')",
-                UUID.fromString(USER));
-            sql.update("insert into directory_location(organization_id,location_id,status) values (42,101,'active')");
-            sql.update("insert into template(organization_id,id,name,status,created_by_uid) values(42,?,'T','active',?)",
-                template, UUID.fromString(USER));
-            sql.update("""
-                insert into template_field(organization_id,id,template_id,position,type,name,required)
-                values(42,gen_random_uuid(),?,0,'text','Text',false)
-                """, template);
-        });
+    void enforcesFreshAccessAndCsrfOnTemplateAndJournalWrites() throws Exception {
+        sql.update("insert into directory_member(organization_id,member_uid,full_name,status) values (42,?,'Test','active')",
+            UUID.fromString(USER));
+        sql.update("insert into directory_location(organization_id,location_id,status) values (42,101,'active')");
         login();
         String csrf = csrf();
+        String templatePayload = """
+            {"name":"T","columns":[{"name":"Text","type":"text","required":false}]}
+            """;
+        mvc.perform(post("/api/v1/templates").session(session).contentType("application/json").content(templatePayload))
+            .andExpect(status().isForbidden());
+        var created = mvc.perform(post("/api/v1/templates").session(session).header(CSRF, csrf)
+                .contentType("application/json").content(templatePayload))
+            .andExpect(status().isCreated()).andReturn();
+        var template = mapper.readTree(created.getResponse().getContentAsByteArray()).at("/template/id").asString();
         String payload = """
             {"name":"Test","templateId":"%s","templateVersion":0,"locationId":101}
             """.formatted(template);
@@ -225,7 +223,7 @@ class SignInTests {
         mvc.perform(put(JOURNALS + "/" + UUID.randomUUID()).session(session).header(CSRF, "wrong"))
             .andExpect(status().isForbidden());
         mvc.perform(delete(JOURNALS + "/" + UUID.randomUUID()).session(session)).andExpect(status().isForbidden());
-        assertEquals(5, checks);
+        assertEquals(7, checks);
         assertEquals(0, sql.queryForObject("select count(*) from journal where organization_id=42", Integer.class));
         var result = mvc.perform(post(JOURNALS).session(session).contentType("application/json").content(payload).header(CSRF, csrf))
             .andExpect(status().isCreated()).andReturn();
@@ -237,7 +235,7 @@ class SignInTests {
         mvc.perform(post(JOURNALS).session(session).header(CSRF, csrf).contentType("application/json").content(payload))
             .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/directory").session(session)).andExpect(status().isForbidden());
-        assertEquals(11, checks);
+        assertEquals(13, checks);
     }
 
     @Test
