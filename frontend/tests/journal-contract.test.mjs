@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createPayload, updatePayload, journalCard, formColumn } from '../journal-contract.js'
+import { eligibleSigners, isJournalArchived } from '../journal-data.js'
+import { normalizeJournalSchedule } from '../journal-schedule.js'
+
+const template = { id: 'edb38c99-b24a-46db-a872-50644f212301', version: 0 }
+const fields = {
+  name: ' Уборка ', locationId: '10', employeeId: 'ad23a503-7226-421b-b7c1-d75e10b65a06',
+  startDate: '2026-12-01', schedule: normalizeJournalSchedule({ frequency: 'weekly', interval: 2, weekdays: ['5', '1'] }),
+  status: 'draft', columns: [], entries: [], organizationId: 88,
+}
+
+test('create and update use separate versions and never copy local state or the tenant', () => {
+  const settings = { name: 'Уборка', responsibleUid: fields.employeeId, startDate: fields.startDate,
+    schedule: { frequency: 'weekly', interval: 2, weekdays: [1, 5], times: [] } }
+  assert.deepEqual(createPayload(template, fields), { ...settings, locationId: 10, templateId: template.id, templateVersion: 0 })
+  assert.deepEqual(updatePayload({ version: 7 }, { ...fields, employeeId: '' }), { ...settings, version: 7, responsibleUid: null })
+  assert.throws(() => createPayload({ id: template.id }, fields))
+  for (const locationId of ['demo-north', '0', '1.5', '9007199254740993']) {
+    assert.throws(() => createPayload(template, { ...fields, locationId }))
+  }
+})
+
+test('journal fields retain server IDs, order, zero bounds and the distinction between card and entries', () => {
+  const card = journalCard({
+    journal: { locationId: 10, responsibleUid: fields.employeeId, status: 'archived', archivedAt: '2026-12-02T12:00:00Z' },
+    columns: [{ position: 1, type: 'number', minValue: 0 }, { position: 0, id: 'copy', sourceFieldId: 'original', type: 'next_entry_date' }],
+    startDate: null, schedule: null,
+  })
+  assert.equal(card.locationId, '10')
+  assert.equal(card.employeeId, fields.employeeId)
+  assert.equal(card.columns[0].id, 'copy')
+  assert.equal(card.columns[0].type, 'next-date')
+  assert.equal(card.columns[1].min, 0)
+  assert.equal(card.columns[1].max, undefined)
+  assert.equal(card.completedDate, '2026-12-02')
+  assert.ok(isJournalArchived(card))
+  assert.ok(!Object.hasOwn(card, 'entries'))
+})
+
+test('all seven confirmation rules match the existing form and distinguish manager from owner', () => {
+  const employees = ['employee', 'manager', 'owner'].map(role => ({ role, member_uid: role }))
+  for (const [confirmationRule, expected] of Object.entries({
+    anyone: ['employee', 'manager', 'owner'], author: ['employee'], anyone_except_author: ['manager', 'owner'],
+    manager: ['manager'], owner: ['owner'], manager_or_owner: ['manager', 'owner'], selected_members: ['owner'],
+  })) {
+    const column = formColumn({ type: 'confirmation', confirmationRule, confirmationTiming: 'deferred', approverUids: ['owner'] })
+    assert.equal(column.mode, 'later')
+    assert.deepEqual(eligibleSigners(column, 'employee', employees).map(e => e.role), expected)
+  }
+  assert.throws(() => formColumn({ type: 'confirmation', confirmationRule: 'unknown', confirmationTiming: 'on_entry' }))
+})
