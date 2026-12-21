@@ -22,7 +22,8 @@ import ru.clearbarn.logbuilder.model.entry.JournalEntry;
 import ru.clearbarn.logbuilder.model.shared.OrganizationObjectId;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {"clearbarn.oidc.enabled=false", "clearbarn.directory.enabled=false",
+    "clearbarn.directory.local-preview.enabled=false"})
 @AutoConfigureMockMvc
 class LogBuilderApplicationTests {
 

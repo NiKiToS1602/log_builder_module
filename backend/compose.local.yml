@@ -1,0 +1,46 @@
+name: log-builder-local
+
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: log_builder
+      POSTGRES_USER: ${DB_USER:-log_builder}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in backend/.env}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - directory-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d log_builder"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    image: maven:3.9.11-eclipse-temurin-21
+    user: "65534:65534"
+    working_dir: /app
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    command:
+      - java
+      - -jar
+      - /app/log-builder.jar
+      - --spring.profiles.active=local
+      - --spring.datasource.url=jdbc:postgresql://database:5432/log_builder
+    ports:
+      - "127.0.0.1:18081:8080"
+    volumes:
+      - ./target/log-builder-0.0.1-SNAPSHOT.jar:/app/log-builder.jar:ro
+      - ./.env:/app/.env:ro
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  directory-data:

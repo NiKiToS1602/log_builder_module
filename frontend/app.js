@@ -3,6 +3,7 @@ import { renderEmployees, renderLocations } from './directory.js'
 import { renderJournal, renderJournals } from './journals.js'
 import { renderTemplates } from './templates.js'
 import { element, icon } from './ui.js'
+import { directory } from './data.js'
 
 const links = [
   { label: 'Филиалы', icon: 'locations', activeIcon: 'locations-active', path: '/locations', render: renderLocations },
@@ -16,8 +17,12 @@ const links = [
 const navigation = document.querySelector('.navigation')
 const actionBar = document.querySelector('.action-bar')
 const page = document.querySelector('#page')
+document.querySelector('.profile span').textContent = 'Локальный просмотр'
 
-function renderRoute(focusPage = false) {
+let routeVersion = 0
+
+async function renderRoute(focusPage = false) {
+  const version = ++routeVersion
   const path = location.pathname.replace(/\/$/, '') || '/'
   const journalId = path.match(/^\/journals\/([0-9a-f-]+)$/)?.[1]
   const sectionPath = journalId ? '/journals' : path
@@ -50,6 +55,24 @@ function renderRoute(focusPage = false) {
   actionBar.replaceChildren()
   page.replaceChildren()
   page.setAttribute('aria-label', current.label)
+  page.setAttribute('aria-busy', 'true')
+  page.append(element('p', 'directory-message', 'Загружаем справочник…'))
+  try {
+    await directory.load()
+  } catch (error) {
+    if (version !== routeVersion) return
+    const message = element('p', 'directory-message', error.message)
+    message.setAttribute('role', 'alert')
+    const retry = element('button', 'primary-button', 'Повторить')
+    retry.type = 'button'
+    retry.addEventListener('click', () => renderRoute())
+    page.replaceChildren(message, retry)
+    page.removeAttribute('aria-busy')
+    return
+  }
+  if (version !== routeVersion) return
+  page.replaceChildren()
+  page.removeAttribute('aria-busy')
   if (journalId) renderJournal(page, actionBar, journalId, navigate)
   else current.render?.(page, actionBar, navigate)
   page.scrollTop = 0
