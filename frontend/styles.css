@@ -72,6 +72,10 @@ a.nav-link:hover { background: #f5faf7; }
 .icon { display: block; flex: none; width: 24px; height: 24px; object-fit: contain; }
 .nav-link .nav-arrow { width: 12px; height: 7px; margin-left: auto; transform: rotate(90deg); }
 .profile { display: flex; align-items: center; gap: 14px; margin: auto 4px 0; font-size: 14px; }
+.profile.session { flex-direction: column; align-items: stretch; gap: 8px; }
+.profile.session button { padding: 6px 0; font-size: 13px; }
+.access-message { margin-block: 24px; }
+.access-message a { display: inline-block; text-decoration: none; }
 
 .workspace {
   display: grid;

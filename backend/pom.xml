@@ -19,6 +19,11 @@
 	</properties>
 	<dependencies>
 		<dependency>
+			<groupId>com.nimbusds</groupId>
+			<artifactId>oauth2-oidc-sdk</artifactId>
+			<version>11.39.1</version>
+		</dependency>
+		<dependency>
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
 			<version>3.2.0</version>
@@ -73,6 +78,26 @@
 	</dependencies>
 
 	<build>
+		<resources>
+			<resource>
+				<directory>src/main/resources</directory>
+			</resource>
+			<resource>
+				<directory>../frontend</directory>
+				<targetPath>static</targetPath>
+				<includes>
+					<include>index.html</include>
+					<include>signin.js</include>
+					<include>session.js</include>
+					<include>journal-contract.js</include>
+					<include>data.js</include>
+					<include>directory.js</include>
+					<include>ui.js</include>
+					<include>styles.css</include>
+					<include>assets/**</include>
+				</includes>
+			</resource>
+		</resources>
 		<plugins>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>

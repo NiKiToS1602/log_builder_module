@@ -17,6 +17,7 @@ const links = [
 const navigation = document.querySelector('.navigation')
 const actionBar = document.querySelector('.action-bar')
 const page = document.querySelector('#page')
+document.querySelector('.profile span').textContent = 'Локальный просмотр'
 
 let routeVersion = 0
 

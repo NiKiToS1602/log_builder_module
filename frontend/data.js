@@ -27,6 +27,7 @@ export const directory = {
         if (response.status === 401 || response.status === 403) {
           current = { employees: [], locations: [], syncedAt: null }
           loaded = false
+          globalThis.dispatchEvent?.(new Event('directory-access-lost'))
         }
         const messages = {
           401: 'Для просмотра справочника требуется вход.',

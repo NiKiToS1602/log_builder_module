@@ -44,7 +44,11 @@ createServer(async (request, response) => {
   }
 
   try {
-    const contents = await readFile(new URL('.' + file, import.meta.url))
+    // Only the loopback preview server runs the localStorage prototype.
+    const source = await readFile(new URL('.' + file, import.meta.url))
+    const contents = file === '/index.html'
+      ? source.toString('utf8').replace('src="/signin.js"', 'src="/app.js"')
+      : source
     response.writeHead(200, {
       'Content-Type': contentTypes[extname(file)],
       'Cache-Control': 'no-store',

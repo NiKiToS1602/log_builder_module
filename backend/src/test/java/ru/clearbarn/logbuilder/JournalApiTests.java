@@ -36,7 +36,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
 
-@SpringBootTest
+@SpringBootTest(properties = {"clearbarn.oidc.enabled=false", "clearbarn.directory.enabled=false",
+    "clearbarn.directory.local-preview.enabled=false"})
 @AutoConfigureMockMvc
 @Import(LogBuilderApplicationTests.Database.class)
 class JournalApiTests {

@@ -29,7 +29,8 @@ import static ru.clearbarn.logbuilder.directory.DirectoryClientTests.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {"clearbarn.oidc.enabled=false", "clearbarn.directory.enabled=false",
+    "clearbarn.directory.local-preview.enabled=false"})
 @AutoConfigureMockMvc
 @Import(DirectorySyncTests.Database.class)
 class DirectorySyncTests {
