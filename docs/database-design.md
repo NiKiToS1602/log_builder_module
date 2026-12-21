@@ -67,7 +67,7 @@ primary_location_id связан составным FK с directory_location. С
 
 | Таблица | Поля | Ограничения |
 |---|---|---|
-| template | organization_id, id, name text, status text, created_by_uid, created_at, updated_at, version | status — active или archived. FK автора на directory_member. |
+| template | organization_id, id, name text, description text NULL, status text, created_by_uid, created_at, updated_at, version | status — active или archived. FK автора на directory_member. |
 | template_field | organization_id, id, template_id, position integer, type text, name text, required boolean, placeholder text NULL, fill_mode text, min_value numeric NULL, max_value numeric NULL, confirmation_rule text NULL, confirmation_timing text NULL | FK шаблона. UNIQUE (organization_id, template_id, position), position >= 0. |
 | template_field_approver | organization_id, field_id, member_uid | PK по всем полям. FK на template_field и directory_member. |
 | journal | organization_id, id, template_id, template_version bigint, name text, location_id, responsible_uid NULL, status text, next_entry_number bigint DEFAULT 1, created_by_uid, created_at, updated_at, completed_at NULL, archived_at NULL, version | FK шаблона, филиала, ответственного и автора. Счётчик > 0. Завершение и архивация имеют временные метки. |
@@ -159,6 +159,7 @@ Audit сохраняет снимки данных действия и позв�
 | V6__create_query_indexes.sql | Индексы списков, графика и фильтрации, отсутствующие после создания PK/UNIQUE/FK. |
 | V7__extend_journal_schedule.sql | Варианты расписания для API создания и редактирования журналов. Прежнее число месяца переносится в массив чисел. |
 | V8__index_unresolved_confirmations.sql | Частичный индекс по организации и журналу для проверки неподтверждённых ячеек при закрытии. |
+| V9__add_template_description.sql | Необязательное описание шаблона. Для существующих шаблонов значение равно NULL. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 

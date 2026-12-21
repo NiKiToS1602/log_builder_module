@@ -23,6 +23,8 @@ public class JournalTemplate {
 
     private String name;
 
+    private String description;
+
     private String status;
 
     private UUID createdByUid;
