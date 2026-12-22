@@ -35,8 +35,8 @@ class DirectoryStore {
         }
     }
 
-    private String subscription() {
-        return json.writeValueAsString(java.util.Map.of("include_inactive", true,
+    private String subscription(String resource) {
+        return json.writeValueAsString(java.util.Map.of("include_inactive", !"active_members".equals(resource),
             "base_url", properties.getBaseUrl().toString(), "client_id", properties.getClientId()));
     }
 
@@ -44,7 +44,7 @@ class DirectoryStore {
         return sql.query("""
             select delta_cursor from directory_sync_checkpoint
             where organization_id=? and resource=? and subscription=?::jsonb
-            """, (row, index) -> row.getString(1), organization(), resource, subscription())
+            """, (row, index) -> row.getString(1), organization(), resource, subscription(resource))
             .stream().findFirst().orElse(null);
     }
 
@@ -54,11 +54,13 @@ class DirectoryStore {
             values (?, ?, ?::jsonb, ?)
             on conflict (organization_id, resource) do update
             set subscription=excluded.subscription, delta_cursor=excluded.delta_cursor, updated_at=now()
-            """, organization(), resource, subscription(), cursor);
+            """, organization(), resource, subscription(resource), cursor);
     }
 
     void beginSnapshot(String resource) {
-        if ("members".equals(resource)) {
+        if ("active_members".equals(resource)) {
+            sql.update("delete from directory_active_member_location where organization_id=?", organization());
+        } else if ("members".equals(resource)) {
             sql.update("delete from directory_member_location where organization_id=?", organization());
             sql.update("""
                 update directory_member set is_removed=true, primary_location_id=null, synced_at=now()
@@ -114,8 +116,27 @@ class DirectoryStore {
         }
     }
 
+    void activeAssignments(JsonNode row) {
+        UUID uid = uuid(text(row, "member_uid"));
+        if (!"active".equals(text(row, "status"))) throw malformed();
+        clearAssignments(uid);
+        for (var ref : array(row, "locations")) {
+            sql.update("""
+                insert into directory_active_member_location(organization_id, member_uid, location_id)
+                values (?, ?, ?) on conflict do nothing
+                """, organization(), uid, positiveId(ref, "id"));
+        }
+    }
+
+    private void clearAssignments(UUID uid) {
+        sql.update("delete from directory_active_member_location where organization_id=? and member_uid=?",
+            organization(), uid);
+    }
+
     void remove(String resource, String uid) {
-        if ("members".equals(resource)) {
+        if ("active_members".equals(resource)) {
+            clearAssignments(uuid(uid));
+        } else if ("members".equals(resource)) {
             var member = uuid(uid);
             sql.update("delete from directory_member_location where organization_id=? and member_uid=?", organization(), member);
             sql.update("""

@@ -2,6 +2,7 @@ package ru.clearbarn.logbuilder.journal;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.TypedQuery;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -21,31 +22,58 @@ class JournalStore {
         this.entities = entities;
     }
 
-    List<Journal> list(JournalAccess access, int offset, int limit, boolean includeArchived) {
+    private TypedQuery<Journal> visible(JournalAccess access, String condition) {
         return entities.createQuery("""
             select j from Journal j
-            where j.key.organizationId = :organization and j.locationId in :locations
-              and (:includeArchived = true or j.status <> 'archived')
-            order by j.createdAt desc, j.key.id desc
-            """, Journal.class)
+            where j.key.organizationId = :organization and j.deletedAt is null
+              and (j.status <> 'draft' or (:editor = true and j.createdByUid = :actor))
+              and (j.locationId in :locations or (j.status = 'draft' and j.locationId is null))
+            """ + condition, Journal.class)
             .setParameter("organization", access.organizationId())
             .setParameter("locations", access.allowedLocationIds())
+            .setParameter("editor", access.role() != JournalAccess.Role.EMPLOYEE)
+            .setParameter("actor", access.memberUid());
+    }
+
+    List<Journal> list(JournalAccess access, int offset, int limit, boolean includeArchived, String status) {
+        return visible(access, """
+              and (:includeArchived = true or j.status not in ('archived','completed'))
+              and (:status = 'all' or j.status = :status)
+            order by j.createdAt desc, j.key.id desc
+            """)
             .setParameter("includeArchived", includeArchived)
+            .setParameter("status", status)
             .setFirstResult(offset)
             .setMaxResults(limit)
             .getResultList();
     }
 
     Journal find(JournalAccess access, UUID id, LockModeType lock) {
-        return entities.createQuery("""
-            select j from Journal j
-            where j.key.organizationId = :organization and j.key.id = :id and j.locationId in :locations
-            """, Journal.class)
-            .setParameter("organization", access.organizationId())
-            .setParameter("locations", access.allowedLocationIds())
+        return visible(access, "and j.key.id = :id")
             .setParameter("id", id)
             .setLockMode(lock)
             .getSingleResultOrNull();
+    }
+
+    boolean nameTaken(Journal journal, String name) {
+        // Serialize competing creates, renames and activations without invalidating legacy duplicate names.
+        var key = journal.getKey();
+        entities.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(lower(:name), :org))")
+            .setParameter("org", key.organizationId()).setParameter("name", name).getSingleResult();
+        return (Boolean) entities.createNativeQuery("""
+            select exists(select from journal where organization_id=:org and id<>:id
+                and status in ('draft','active') and deleted_at is null and lower(btrim(name))=lower(:name))
+            """, Boolean.class)
+            .setParameter("org", key.organizationId()).setParameter("id", key.id())
+            .setParameter("name", name).getSingleResult();
+    }
+
+    boolean hasEntries(Journal journal) {
+        return (Boolean) entities.createNativeQuery("""
+            select exists(select from journal_entry where organization_id=:org and journal_id=:id)
+            """, Boolean.class)
+            .setParameter("org", journal.getKey().organizationId()).setParameter("id", journal.getKey().id())
+            .getSingleResult();
     }
 
     boolean hasUnresolvedConfirmations(Journal journal) {

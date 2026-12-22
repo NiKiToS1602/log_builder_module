@@ -9,19 +9,28 @@ function settings({ name, employeeId, startDate, schedule }) {
   return { name: name.trim(), responsibleUid: employeeId || null, startDate: startDate || null, schedule }
 }
 
-export function createPayload(template, fields) {
+function locationId(fields, draft) {
+  if (draft && (fields.locationId == null || fields.locationId === '')) return null
   const location = String(fields.locationId)
   if (!/^[1-9]\d*$/.test(location)) throw new Error('Укажите числовой ID филиала.')
+  return integer(Number(location), 1)
+}
+
+export function createPayload(template, fields, { draft = false } = {}) {
   return {
     ...settings(fields),
     templateId: template.id,
     templateVersion: integer(template.version, 0),
-    locationId: integer(Number(location), 1),
+    locationId: locationId(fields, draft),
+    ...(draft ? { status: 'draft' } : {}),
   }
 }
 
 export function updatePayload(journal, fields) {
-  return { ...settings(fields), version: integer(journal.version, 0) }
+  return {
+    ...settings(fields), version: integer(journal.version, 0),
+    ...(journal.status === 'draft' ? { locationId: locationId(fields, true) } : {}),
+  }
 }
 
 const signerRules = new Map([
@@ -52,7 +61,8 @@ export function formColumn(column) {
 
 export function journalCard({ journal, columns, startDate, schedule }) {
   return {
-    ...journal, locationId: String(integer(journal.locationId, 1)), employeeId: journal.responsibleUid,
+    ...journal, locationId: journal.status === 'draft' && journal.locationId == null
+      ? undefined : String(integer(journal.locationId, 1)), employeeId: journal.responsibleUid,
     startDate, schedule, columns: columns.toSorted((a, b) => a.position - b.position).map(formColumn),
     completedDate: (journal.completedAt ?? journal.archivedAt)?.slice(0, 10),
   }

@@ -49,6 +49,8 @@ public class Journal {
 
     private Instant archivedAt;
 
+    private Instant deletedAt;
+
     @Version
     private Long version;
 }

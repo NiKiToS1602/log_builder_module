@@ -34,12 +34,12 @@ record JournalScheduleSettings(LocalDate startDate, JournalApi.Schedule schedule
         ));
     }
 
-    JournalScheduleSettings with(LocalDate startDate, JournalApi.Schedule schedule) {
+    JournalScheduleSettings with(LocalDate startDate, JournalApi.Schedule schedule, boolean draft) {
         if (startDate == null && schedule == null) {
             return this;
         }
         LocalDate start = startDate == null ? this.startDate : startDate;
-        requireDate(start, "Укажите корректную дату начала журнала.");
+        if (!draft || start != null) requireDate(start, "Укажите корректную дату начала журнала.");
 
         JournalApi.Schedule input = schedule == null ? this.schedule : schedule;
         if (input == null) {
@@ -68,7 +68,7 @@ record JournalScheduleSettings(LocalDate startDate, JournalApi.Schedule schedule
         if (!recurring && (input.interval() != null || end != null)) {
             throw invalid("Интервал и дата окончания применимы только к повторяющемуся расписанию.");
         }
-        if (end != null && (!validDate(end) || end.isBefore(start))) {
+        if (end != null && (!validDate(end) || start != null && end.isBefore(start))) {
             throw invalid("Дата окончания расписания должна быть не раньше даты начала журнала.");
         }
         if (weekly == weekdays.isEmpty() || weekdays.stream().anyMatch(day -> day < 1 || day > 7)) {
@@ -79,7 +79,7 @@ record JournalScheduleSettings(LocalDate startDate, JournalApi.Schedule schedule
             || monthDays.stream().anyMatch(day -> day < 1 || day > 31)) {
             throw invalid("Проверьте числа месяца и настройку последнего дня месяца.");
         }
-        if (custom == dates.isEmpty() || dates.stream().anyMatch(date -> !validDate(date) || date.isBefore(start))) {
+        if (custom == dates.isEmpty() || dates.stream().anyMatch(date -> !validDate(date) || start != null && date.isBefore(start))) {
             throw invalid("Для отдельных дат укажите даты заполнения начиная с даты начала журнала.");
         }
         if ("none".equals(frequency) && !times.isEmpty()

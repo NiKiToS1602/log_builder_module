@@ -19,13 +19,14 @@ public class DirectorySyncService {
         this.maxPages = maxPages;
     }
 
-    /** All local rows and both checkpoints commit together; HTTP failures leave the previous copy intact. */
+    /** All local rows and checkpoints commit together. HTTP failures leave the previous copy intact. */
     public boolean synchronize() {
         return Boolean.TRUE.equals(transactions.execute(tx -> {
             if (!store.lock()) return false;
             store.ensureOrganization();
             synchronize("locations");
             synchronize("members");
+            synchronize("active_members");
             return true;
         }));
     }
@@ -46,11 +47,11 @@ public class DirectorySyncService {
     }
 
     private void snapshot(String resource) {
-        var snapshot = client.snapshot(resource);
+        var snapshot = "active_members".equals(resource) ? client.snapshot("members", false) : client.snapshot(resource);
         store.beginSnapshot(resource);
         var seen = new java.util.HashSet<String>();
         for (var row : snapshot.rows()) {
-            String uid = "members".equals(resource) ? text(row, "member_uid") : Long.toString(positiveId(row, "id"));
+            String uid = rowId(resource, row);
             if (!seen.add(uid)) throw malformed();
             upsert(resource, row);
         }
@@ -61,7 +62,7 @@ public class DirectorySyncService {
         var seen = new java.util.HashSet<String>();
         seen.add(cursor);
         long sequence = -1;
-        String entityType = "members".equals(resource) ? "member" : "location";
+        String entityType = "locations".equals(resource) ? "location" : "member";
         for (int page = 0; page < maxPages; page++) {
             var changes = client.changes(cursor);
             for (var event : changes.events()) {
@@ -72,8 +73,7 @@ public class DirectorySyncService {
                 switch (text(event, "operation")) {
                     case "upsert" -> {
                         var row = event.path("data");
-                        String dataUid = "members".equals(resource) ? text(row, "member_uid")
-                            : Long.toString(positiveId(row, "id"));
+                        String dataUid = rowId(resource, row);
                         if (!uid.equals(dataUid)) throw malformed();
                         upsert(resource, row);
                     }
@@ -92,8 +92,14 @@ public class DirectorySyncService {
         throw new DirectoryException("Directory changes exceeded max-pages");
     }
 
+    private static String rowId(String resource, JsonNode row) {
+        return "locations".equals(resource) ? Long.toString(positiveId(row, "id")) : text(row, "member_uid");
+    }
+
     private void upsert(String resource, JsonNode row) {
-        if ("locations".equals(resource)) {
+        if ("active_members".equals(resource)) {
+            store.activeAssignments(row);
+        } else if ("locations".equals(resource)) {
             store.location(row);
         } else {
             // A new location can appear between the independent snapshots. Resolve it via the real API.

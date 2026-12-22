@@ -97,7 +97,20 @@ class LogBuilderApplicationTests {
                 values (42,?,date '2026-11-19','year',2,31,3)
                 """, journal);
         });
+        config.target("9").load().migrate();
+        sql.update("""
+            insert into schedule_upgrade_test.directory_sync_checkpoint(organization_id, resource, subscription, delta_cursor)
+            values (42, 'members', '{}', 'cursor-before-v10')
+            """);
         config.target("latest").load().migrate();
+        assertEquals("cursor-before-v10", sql.queryForObject("""
+            select delta_cursor from schedule_upgrade_test.directory_sync_checkpoint where organization_id=42
+            """, String.class));
+        assertEquals("active:1:Comment", sql.queryForObject("""
+            select concat_ws(':', j.status, j.location_id, f.name) from schedule_upgrade_test.journal j
+            join schedule_upgrade_test.journal_field f on f.organization_id=j.organization_id and f.journal_id=j.id
+            where j.id=? and j.deleted_at is null
+            """, String.class, journal));
         assertEquals("year:2:31:3", sql.queryForObject("""
             select concat_ws(':', frequency, interval_count, month_days[1], version)
             from schedule_upgrade_test.journal_schedule where journal_id=?

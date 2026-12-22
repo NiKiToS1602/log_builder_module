@@ -104,10 +104,17 @@ class DirectorySyncTests {
             """.formatted(sequence, member, operation, data);
     }
 
+    private void expectAssignments(String rows) {
+        server.expect(requestTo(org.hamcrest.Matchers.startsWith(API + "/directory/members?")))
+            .andExpect(queryParam("include_inactive", "false"))
+            .andRespond(withSuccess(snapshot(rows, "active-1"), MediaType.APPLICATION_JSON));
+    }
+
     private void seed() {
         expectToken();
         expectSnapshot("locations", "[" + location(1, "active") + "]", "locations-1");
         expectSnapshot("members", "[" + member("active", 1) + "]", "members-1");
+        expectAssignments("[" + member("active", 1) + "]");
         assertTrue(service.synchronize());
         server.verify();
         server.reset();
@@ -134,6 +141,46 @@ class DirectorySyncTests {
             .andExpect(status().isServiceUnavailable());
     }
 
+    @Test
+    void optionsUseOnlyCurrentLinksAndNeverExposeFullDirectoryData() throws Exception {
+        seed();
+        var path = "/api/v1/directory/options";
+        var access = new JournalAccess(tenant, member, JournalAccess.Role.EMPLOYEE, Set.of(1L));
+        sql.update("insert into directory_location(organization_id,location_id,status) values (?,2,'active')", tenant);
+        sql.update("insert into directory_member_location values (?,?,2)", tenant, member);
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).requestAttr(JournalAccess.REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.locations.length()").value(1))
+            .andExpect(jsonPath("$.locations[0].legalEntityName").value("Тест"))
+            .andExpect(jsonPath("$.locations[0].legal_entity").doesNotExist())
+            .andExpect(jsonPath("$.employees[0].memberUid").value(member.toString()))
+            .andExpect(jsonPath("$.employees[0].positions").doesNotExist())
+            .andExpect(jsonPath("$.employees[0].locations").doesNotExist());
+        mvc.perform(get(path).param("locationId","2").requestAttr(JournalAccess.REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isForbidden());
+        var manager = new JournalAccess(tenant, member, JournalAccess.Role.MANAGER, Set.of(1L, 2L));
+        mvc.perform(get(path).param("locationId","2").requestAttr(JournalAccess.REQUEST_ATTRIBUTE, manager))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.employees").isEmpty());
+        for (var denied : java.util.List.of(new JournalAccess(tenant, member, JournalAccess.Role.OWNER, Set.of()),
+                new JournalAccess(tenant + 10000, member, JournalAccess.Role.OWNER, Set.of(1L)))) {
+            mvc.perform(get(path).requestAttr(JournalAccess.REQUEST_ATTRIBUTE, denied))
+                .andExpect(jsonPath("$.locations").isEmpty()).andExpect(jsonPath("$.employees").isEmpty());
+        }
+        expectChanges("locations-1", "[]", "locations-2", false);
+        expectChanges("members-1", "[]", "members-2", false);
+        expectChanges("active-1", "[" + event(11, "upsert", member("active", 2)) + "]", "active-2", false);
+        assertTrue(service.synchronize());
+        mvc.perform(get(path).requestAttr(JournalAccess.REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.employees").isEmpty());
+        mvc.perform(get(path).param("locationId","2").requestAttr(JournalAccess.REQUEST_ATTRIBUTE, manager))
+            .andExpect(jsonPath("$.employees[0].memberUid").value(member.toString()));
+        sql.update("update directory_location set is_removed=true where organization_id=? and location_id=2", tenant);
+        mvc.perform(get(path).requestAttr(JournalAccess.REQUEST_ATTRIBUTE, manager))
+            .andExpect(jsonPath("$.employees").isEmpty()).andExpect(jsonPath("$.locations.length()").value(1));
+        server.verify();
+    }
+
     private String checkpoint(String resource) {
         return sql.queryForObject("select delta_cursor from directory_sync_checkpoint where organization_id=? and resource=?",
             String.class, tenant, resource);
@@ -147,6 +194,7 @@ class DirectorySyncTests {
         expectToken();
         expectSnapshot("locations", "[" + location(1, "archived") + "]", "locations-full");
         expectSnapshot("members", "[" + member("terminated", 1) + "]", "members-full");
+        expectAssignments("[]");
         assertTrue(service.synchronize());
         assertEquals("locations-full", checkpoint("locations"));
         assertEquals("members-full", checkpoint("members"));
@@ -165,6 +213,7 @@ class DirectorySyncTests {
             expectChanges("locations-1", "[]", "locations-1", false);
             expectChanges(replay == 0 ? "members-1" : "members-3", "[]", "members-2", true);
             expectChanges("members-2", "[" + event(10, "upsert", member("terminated", 1)) + "]", "members-3", false);
+            expectChanges("active-1", "[" + event(10, "remove", "null") + "]", "active-1", false);
             assertTrue(service.synchronize());
             assertEquals("members-3", checkpoint("members"));
             assertEquals(1, sql.queryForObject("select count(*) from directory_member where organization_id=?", Integer.class, tenant));
@@ -193,6 +242,7 @@ class DirectorySyncTests {
             expectChanges("locations-1", "[]", "locations-1", false);
             expectChanges(replay == 0 ? "members-1" : "members-removed",
                 "[" + event(10, "remove", "null") + "]", "members-removed", false);
+            expectChanges("active-1", "[" + event(10, "remove", "null") + "]", "active-1", false);
             assertTrue(service.synchronize());
             assertTrue(sql.queryForObject("select is_removed from directory_member where organization_id=?", Boolean.class, tenant));
             assertEquals(0, sql.queryForObject("select count(*) from directory_member_location where organization_id=?", Integer.class, tenant));
@@ -209,6 +259,7 @@ class DirectorySyncTests {
         server.expect(requestTo(API + "/directory/changes?cursor=members-1"))
             .andRespond(withStatus(HttpStatus.GONE));
         expectSnapshot("members", "[]", "members-new-snapshot");
+        expectChanges("active-1", "[]", "active-2", false);
         assertTrue(service.synchronize());
         assertEquals("locations-2", checkpoint("locations"));
         assertEquals("members-new-snapshot", checkpoint("members"));
@@ -256,6 +307,7 @@ class DirectorySyncTests {
         expectSnapshot("members", "[" + member("active", 2) + "]", "members-1");
         server.expect(requestTo(API + "/directory/locations/2?include_inactive=true"))
             .andRespond(withSuccess("{\"data\":" + location(2, "active") + "}", MediaType.APPLICATION_JSON));
+        expectAssignments("[" + member("active", 2) + "]");
         assertTrue(service.synchronize());
         assertEquals(2L, sql.queryForObject("select primary_location_id from directory_member where organization_id=?", Long.class, tenant));
         server.verify();

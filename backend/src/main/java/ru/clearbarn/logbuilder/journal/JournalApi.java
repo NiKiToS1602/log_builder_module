@@ -14,11 +14,15 @@ public final class JournalApi {
 
     public record Create(
         String name, UUID templateId, Long templateVersion, Long locationId, UUID responsibleUid,
-        LocalDate startDate, Schedule schedule
+        LocalDate startDate, Schedule schedule, String status
     ) {
     }
 
-    public record Update(String name, UUID responsibleUid, Long version, LocalDate startDate, Schedule schedule) {
+    public record Update(String name, UUID responsibleUid, Long version, LocalDate startDate, Schedule schedule,
+                         Long locationId) {
+    }
+
+    public record Transition(Long version) {
     }
 
     public record Schedule(
@@ -28,7 +32,7 @@ public final class JournalApi {
     }
 
     public record Summary(
-        UUID id, String name, UUID templateId, long templateVersion, long locationId, UUID responsibleUid,
+        UUID id, String name, UUID templateId, long templateVersion, Long locationId, UUID responsibleUid,
         String status, long version, Instant createdAt, Instant updatedAt, Instant completedAt, Instant archivedAt
     ) {
         static Summary from(Journal journal) {

@@ -25,6 +25,11 @@ erDiagram
         uuid member_uid PK,FK
         bigint location_id PK,FK
     }
+    directory_active_member_location {
+        bigint organization_id PK,FK
+        uuid member_uid PK
+        bigint location_id PK
+    }
     directory_sync_checkpoint {
         bigint organization_id PK,FK
         text resource PK
@@ -69,6 +74,7 @@ erDiagram
         uuid created_by_uid FK
         text name
         text status
+        timestamptz deleted_at
         bigint next_entry_number
         bigint version
     }
@@ -160,6 +166,7 @@ erDiagram
 
     organization ||--o{ directory_member : содержит
     organization ||--o{ directory_location : содержит
+    organization ||--o{ directory_active_member_location : текущие_назначения
     organization ||--o{ directory_sync_checkpoint : синхронизация
     organization ||--o{ template : владеет
     directory_member ||--o{ directory_member_location : назначен
@@ -170,7 +177,7 @@ erDiagram
     directory_member ||--o{ template_field_approver : выбран
     directory_member ||--o{ template : автор
     template ||--o{ journal : создаёт
-    directory_location ||--o{ journal : размещает
+    directory_location o|--o{ journal : размещает
     directory_member o|--o{ journal : ответственный
     directory_member ||--o{ journal : автор
     journal ||--|{ journal_field : копия_схемы

@@ -43,9 +43,10 @@ class JournalController {
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "50") int size,
-        @RequestParam(defaultValue = "false") boolean includeArchived
+        @RequestParam(defaultValue = "false") boolean includeArchived,
+        @RequestParam(required = false) String status
     ) {
-        return journals.list(access, page, size, includeArchived);
+        return journals.list(access, page, size, includeArchived, status);
     }
 
     @GetMapping("/{id}")
@@ -65,6 +66,22 @@ class JournalController {
         return journals.update(access, id, request);
     }
 
+    @PostMapping("/{id}/activate")
+    JournalApi.Detail activate(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID id, @RequestBody JournalApi.Transition request
+    ) {
+        return journals.activate(access, id, request.version());
+    }
+
+    @PostMapping("/{id}/complete")
+    JournalApi.Detail complete(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID id, @RequestBody JournalApi.Transition request
+    ) {
+        return journals.complete(access, id, request.version());
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(
@@ -72,6 +89,6 @@ class JournalController {
         @PathVariable UUID id,
         @RequestParam long version
     ) {
-        journals.archive(access, id, version);
+        journals.delete(access, id, version);
     }
 }
