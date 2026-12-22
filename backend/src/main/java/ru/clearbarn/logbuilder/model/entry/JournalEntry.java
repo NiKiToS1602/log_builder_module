@@ -29,6 +29,10 @@ public class JournalEntry {
 
     private UUID authorUid;
 
+    private String idempotencyKey;
+
+    private String requestHash;
+
     @CreationTimestamp
     private Instant createdAt;
 

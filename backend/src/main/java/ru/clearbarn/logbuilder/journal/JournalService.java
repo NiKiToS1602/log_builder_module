@@ -90,15 +90,14 @@ class JournalService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     JournalApi.Detail get(JournalAccess access, UUID id) {
-        requireAccess(access);
-        var journal = find(access, id, LockModeType.NONE);
+        var journal = store.find(access, id, LockModeType.NONE);
         return detail(journal, JournalScheduleSettings.from(findSchedule(journal)));
     }
 
     @Transactional
     JournalApi.Detail update(JournalAccess access, UUID id, JournalApi.Update request) {
         requireEditor(access);
-        var journal = find(access, id, LockModeType.PESSIMISTIC_WRITE);
+        var journal = store.find(access, id, LockModeType.PESSIMISTIC_WRITE);
         requireVersion(request.version());
         checkVersion(journal, request.version());
         boolean draft = "draft".equals(journal.getStatus());
@@ -160,7 +159,7 @@ class JournalService {
 
     private Journal lockForTransition(JournalAccess access, UUID id, Long version, String expected) {
         requireEditor(access);
-        var journal = find(access, id, LockModeType.PESSIMISTIC_WRITE);
+        var journal = store.find(access, id, LockModeType.PESSIMISTIC_WRITE);
         requireVersion(version);
         checkVersion(journal, version);
         if (!expected.equals(journal.getStatus())) throw conflict("Недопустимый переход статуса журнала.");
@@ -170,7 +169,7 @@ class JournalService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     void delete(JournalAccess access, UUID id, long version) {
         requireEditor(access);
-        var journal = find(access, id, LockModeType.PESSIMISTIC_WRITE);
+        var journal = store.find(access, id, LockModeType.PESSIMISTIC_WRITE);
         requireVersion(version);
         if ("archived".equals(journal.getStatus())) return;
         checkVersion(journal, version);
@@ -210,16 +209,6 @@ class JournalService {
         };
         entities.flush();
         recordChange(access, actorName, journal, event, before, settings);
-    }
-
-    private Journal find(JournalAccess access, UUID id, LockModeType lock) {
-        if (!access.allowedLocationIds().isEmpty()) {
-            var journal = store.find(access, id, lock);
-            if (journal != null) {
-                return journal;
-            }
-        }
-        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Журнал недоступен.");
     }
 
     private JournalApi.Detail detail(Journal journal, JournalScheduleSettings settings) {

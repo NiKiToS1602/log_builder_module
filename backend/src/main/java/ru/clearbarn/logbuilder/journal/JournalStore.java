@@ -8,7 +8,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Repository;
+import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
 import ru.clearbarn.logbuilder.model.journal.Journal;
 import ru.clearbarn.logbuilder.model.journal.JournalField;
@@ -49,10 +51,15 @@ class JournalStore {
     }
 
     Journal find(JournalAccess access, UUID id, LockModeType lock) {
-        return visible(access, "and j.key.id = :id")
-            .setParameter("id", id)
-            .setLockMode(lock)
-            .getSingleResultOrNull();
+        if (access == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Требуется вход.");
+        if (!access.allowedLocationIds().isEmpty()) {
+            var journal = visible(access, "and j.key.id = :id")
+                .setParameter("id", id)
+                .setLockMode(lock)
+                .getSingleResultOrNull();
+            if (journal != null) return journal;
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Журнал недоступен.");
     }
 
     boolean nameTaken(Journal journal, String name) {

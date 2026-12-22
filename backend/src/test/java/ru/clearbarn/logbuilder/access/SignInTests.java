@@ -229,13 +229,24 @@ class SignInTests {
             .andExpect(status().isCreated()).andReturn();
         String url = result.getResponse().getHeader("Location");
         mvc.perform(get(url).session(session)).andExpect(status().isOk());
+        String entries = url + "/entries";
+        String row = """
+            {"schemaVersion":0,"values":{}}
+            """;
+        mvc.perform(post(entries).session(session).header("Idempotency-Key", "save")
+            .contentType("application/json").content(row)).andExpect(status().isForbidden());
+        mvc.perform(post(entries).session(session).header("Idempotency-Key", "save").header(CSRF, csrf)
+            .contentType("application/json").content(row))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.authorUid").value(USER));
         context = context.replace("[101]", "[]").replace("manager", "employee");
+        mvc.perform(post(entries).session(session).header("Idempotency-Key", "save").header(CSRF, csrf)
+            .contentType("application/json").content(row)).andExpect(status().isNotFound());
         mvc.perform(get(url).session(session)).andExpect(status().isNotFound());
         mvc.perform(get(JOURNALS).session(session)).andExpect(jsonPath("$.items").isEmpty());
         mvc.perform(post(JOURNALS).session(session).header(CSRF, csrf).contentType("application/json").content(payload))
             .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/directory").session(session)).andExpect(status().isForbidden());
-        assertEquals(13, checks);
+        assertEquals(16, checks);
     }
 
     @Test
