@@ -114,6 +114,8 @@ erDiagram
         uuid journal_id FK
         bigint number
         uuid author_uid FK
+        text idempotency_key
+        text request_hash
         timestamptz created_at
         bigint version
     }

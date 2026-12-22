@@ -87,7 +87,7 @@ confirmation_rule принимает anyone, author, anyone_except_author, manag
 
 | Таблица | Поля | Ограничения |
 |---|---|---|
-| journal_entry | organization_id, id, journal_id, number bigint, author_uid, created_at, updated_at, version | UNIQUE (organization_id, journal_id, number), UNIQUE (organization_id, journal_id, id). number > 0. FK автора. |
+| journal_entry | organization_id, id, journal_id, number bigint, author_uid, created_at, updated_at, version, idempotency_key text NULL, request_hash text NULL | UNIQUE (organization_id, journal_id, number), UNIQUE (organization_id, journal_id, id). number > 0. FK автора. |
 | entry_cell | organization_id, journal_id, entry_id, field_id, field_type text, state text, text_value text NULL, number_value numeric NULL, date_value date NULL, member_uid UUID NULL, location_id bigint NULL, boolean_value boolean NULL | PK (organization_id, journal_id, entry_id, field_id). FK (organization_id, journal_id, entry_id) на journal_entry и (organization_id, journal_id, field_id, field_type) на journal_field. Составные FK на сотрудника и филиал. |
 | cell_confirmation | organization_id, journal_id, entry_id, field_id, confirmer_uid UUID, full_name_snapshot text, role_snapshot text, confirmed_at timestamptz | PK совпадает с ключом ячейки, FK на entry_cell и directory_member. ФИО и роль фиксируются на момент действия. |
 | cell_attachment | organization_id, journal_id, entry_id, field_id, storage_key text, original_name text, media_type text, size_bytes bigint, sha256 text, created_at | PK совпадает с ключом ячейки. FK на entry_cell. UNIQUE (storage_key), 0 < size_bytes <= 1048576. |
@@ -127,7 +127,10 @@ Audit сохраняет снимки данных действия и позв�
 
 Редактирование шаблона и метаданных журнала выполняется с условием WHERE version = ожидаемая_версия. При отсутствии обновлённой строки API возвращает конфликт 409. Создание журнала читает шаблон в согласованном снимке транзакции REPEATABLE READ либо под блокировкой шаблона, которую обязаны брать и редакторы его полей.
 
-Повтор запросов после сетевого обрыва следует согласовать в задании № 73. Для идемпотентных команд потребуется отдельный ключ операции, связанный с организацией, пользователем, хешем запроса и результатом. Уникальность номера защищает целостность, но сама по себе не распознаёт повтор одной команды.
+Для POST записи сервер после проверки доступа и блокировки журнала ищет строку по организации, журналу,
+автору и ключу идемпотентности. В строке хранится SHA-256 запроса с упорядоченными ключами values.
+При совпадении хеша сервер возвращает эту запись без повторной нумерации и аудита. Другой хеш даёт 409.
+У старых строк оба новых поля остаются NULL. Поле request_id события аудита служит для корреляции.
 
 ## Индексы и изоляция
 
@@ -137,6 +140,7 @@ Audit сохраняет снимки данных действия и позв�
 | Журналы по шаблону | journal (organization_id, template_id) |
 | Список шаблонов | template (organization_id, status, name, id) |
 | Строки журнала | UNIQUE journal_entry (organization_id, journal_id, number) |
+| Повтор POST записи | UNIQUE journal_entry (organization_id, journal_id, author_uid, idempotency_key) WHERE idempotency_key IS NOT NULL |
 | Строки по периоду | journal_entry (organization_id, journal_id, created_at, id) |
 | Фильтр динамических дат | entry_cell (organization_id, journal_id, field_id, date_value, entry_id) WHERE state = 'filled' |
 | Фильтр чисел | entry_cell (organization_id, journal_id, field_id, number_value, entry_id) WHERE state = 'filled' |
@@ -162,6 +166,7 @@ Audit сохраняет снимки данных действия и позв�
 | V8__index_unresolved_confirmations.sql | Частичный индекс по организации и журналу для проверки неподтверждённых ячеек при закрытии. |
 | V9__add_template_description.sql | Необязательное описание шаблона. Для существующих шаблонов значение равно NULL. |
 | V10__journal_drafts_and_current_assignments.sql | Черновики, защита переходов статуса и филиала, расписание до выбора даты, индекс имён и отдельная синхронизация действующих назначений. |
+| V11__entry_idempotency.sql | Ключ повтора и хеш запроса в journal_entry, частичный уникальный индекс. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 
