@@ -12,7 +12,7 @@
 
 При создании журнала столбцы шаблона копируются в journal_field. Правки шаблона распространяются на следующие журналы. Схема созданного журнала неизменяема. Изменение схемы существующего журнала требует отдельного решения о версиях и преобразовании данных.
 
-**Допущение для первой версии.** Один экземпляр журнала относится к одному филиалу. Назначение шаблона нескольким филиалам создаёт отдельный журнал для каждого, с собственными строками и нумерацией. Для правила «руководитель» используется роль ClearBarn owner. Состояния журнала — active, completed, archived. Эти решения следует подтвердить до реализации соответствующих API.
+**Допущение для первой версии.** Один экземпляр журнала относится к одному филиалу. Назначение шаблона нескольким филиалам создаёт отдельный журнал для каждого, с собственными строками и нумерацией. Для правила «руководитель» используется роль ClearBarn owner. Состояния журнала — draft, active, completed, archived. Черновик может не иметь филиала.
 
 ## Связи
 
@@ -57,7 +57,8 @@ erDiagram
 | directory_member | organization_id, member_uid UUID, full_name text, role text, status text, primary_location_id bigint NULL, external_updated_at timestamptz NULL, is_removed boolean, source_payload jsonb NULL, synced_at. PK (organization_id, member_uid) | Локальная проекция сотрудников. role — owner, manager, employee. status сохраняет значения внешнего контракта. Для исторических ссылок разрешена минимальная строка с UID до получения DTO. У такой строки ФИО и роль могут быть NULL. |
 | directory_location | organization_id, location_id bigint, name text NULL, status text NULL, is_removed boolean, external_updated_at timestamptz NULL, source_payload jsonb NULL, synced_at. PK (organization_id, location_id) | Проекция филиалов. DTO в JSONB включает адрес и реквизиты. Минимальная строка с ID возможна до синхронизации. |
 | directory_member_location | organization_id, member_uid, location_id. PK по всем трём полям | Состав филиалов из каталога. FK на сотрудника и филиал. |
-| directory_sync_checkpoint | organization_id, resource text, subscription jsonb, delta_cursor text NULL, updated_at. PK (organization_id, resource) | Два независимых ресурса members и locations. Непрозрачные курсоры, до 4096 символов. |
+| directory_active_member_location | organization_id, member_uid, location_id. PK по всем полям | Действующие связи из отдельного потока. При чтении проверяются организация, статус сотрудника и филиала. |
+| directory_sync_checkpoint | organization_id, resource text, subscription jsonb, delta_cursor text NULL, updated_at. PK (organization_id, resource) | Три курсора для members, locations и active_members. Непрозрачные курсоры, до 4096 символов. |
 
 primary_location_id связан составным FK с directory_location. Снимок и delta применяются транзакционно. Все страницы нового снимка сначала собираются во временном наборе с идентификатором загрузки. Рабочая проекция заменяется после получения последней страницы. Объекты, исчезнувшие из каталога, помечаются is_removed, их исторические ссылки сохраняются. Изменения и next_cursor фиксируются вместе. Повторное upsert/remove безопасно. При 410 начинается новый снимок соответствующего ресурса.
 
@@ -70,7 +71,7 @@ primary_location_id связан составным FK с directory_location. С
 | template | organization_id, id, name text, description text NULL, status text, created_by_uid, created_at, updated_at, version | status — active или archived. FK автора на directory_member. |
 | template_field | organization_id, id, template_id, position integer, type text, name text, required boolean, placeholder text NULL, fill_mode text, min_value numeric NULL, max_value numeric NULL, confirmation_rule text NULL, confirmation_timing text NULL | FK шаблона. UNIQUE (organization_id, template_id, position), position >= 0. |
 | template_field_approver | organization_id, field_id, member_uid | PK по всем полям. FK на template_field и directory_member. |
-| journal | organization_id, id, template_id, template_version bigint, name text, location_id, responsible_uid NULL, status text, next_entry_number bigint DEFAULT 1, created_by_uid, created_at, updated_at, completed_at NULL, archived_at NULL, version | FK шаблона, филиала, ответственного и автора. Счётчик > 0. Завершение и архивация имеют временные метки. |
+| journal | organization_id, id, template_id, template_version bigint, name text, location_id NULL, responsible_uid NULL, status text, next_entry_number bigint DEFAULT 1, created_by_uid, created_at, updated_at, completed_at NULL, archived_at NULL, deleted_at NULL, version | Без филиала или с отметкой удаления возможен только черновик. FK шаблона, филиала, ответственного и автора. Счётчик > 0. Завершение и архивация имеют временные метки. |
 | journal_field | organization_id, id, journal_id, source_field_id UUID, position, type, name, required, placeholder, fill_mode, min_value, max_value, confirmation_rule, confirmation_timing | Полная копия определения поля. UNIQUE (organization_id, journal_id, position) и (organization_id, journal_id, id, type). source_field_id хранит происхождение без FK на изменяемое поле шаблона. |
 | journal_field_approver | organization_id, field_id, member_uid | Снимок списка допустимых сотрудников. PK по всем полям. FK на journal_field и directory_member. |
 
@@ -109,7 +110,7 @@ CHECK проверяет соответствие field_type и заполнен
 
 | Таблица | Поля | Ограничения |
 |---|---|---|
-| journal_schedule | organization_id, journal_id, starts_on date, ends_on date NULL, frequency text, interval_count integer, weekdays smallint[] NULL, month_days smallint[] NULL, last_day boolean, dates date[] NULL, times varchar[] NULL, version | PK (organization_id, journal_id), FK журнала. interval_count > 0, ends_on >= starts_on. |
+| journal_schedule | organization_id, journal_id, starts_on date NULL, ends_on date NULL, frequency text, interval_count integer, weekdays smallint[] NULL, month_days smallint[] NULL, last_day boolean, dates date[] NULL, times varchar[] NULL, version | PK (organization_id, journal_id), FK журнала. interval_count > 0, ends_on >= starts_on. |
 | audit_event | organization_id, id, journal_id NULL, template_id NULL, entry_id NULL, event_type text, actor_uid UUID, actor_name_snapshot text, actor_role_snapshot text, occurred_at timestamptz, before_data jsonb NULL, after_data jsonb NULL, request_id UUID | FK организации, журнала, шаблона, сотрудника. Ссылка на строку включает journal_id. Запись добавляется в транзакции действия. |
 
 В БД используются значения frequency: none, once, day, week, month, year, custom. Для week задаются уникальные дни 1…7, для month — числа месяца 1…31 и/или признак последнего дня, для year — одно число месяца, а месяц берётся из starts_on. Для custom задаются конкретные даты начиная с starts_on. Контракт создания и редактирования описан в [README бэкенда](../backend/README.md).
@@ -160,6 +161,7 @@ Audit сохраняет снимки данных действия и позв�
 | V7__extend_journal_schedule.sql | Варианты расписания для API создания и редактирования журналов. Прежнее число месяца переносится в массив чисел. |
 | V8__index_unresolved_confirmations.sql | Частичный индекс по организации и журналу для проверки неподтверждённых ячеек при закрытии. |
 | V9__add_template_description.sql | Необязательное описание шаблона. Для существующих шаблонов значение равно NULL. |
+| V10__journal_drafts_and_current_assignments.sql | Черновики, защита переходов статуса и филиала, расписание до выбора даты, индекс имён и отдельная синхронизация действующих назначений. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 

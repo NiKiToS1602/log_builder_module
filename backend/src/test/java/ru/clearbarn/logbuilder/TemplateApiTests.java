@@ -325,8 +325,8 @@ class TemplateApiTests {
     private ResultActions journal(JournalAccess access, String template, int version) throws Exception {
         return mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE, access)
             .contentType("application/json").content("""
-                {"name":"Журнал","templateId":"%s","templateVersion":%d,"locationId":1}
-                """.formatted(template, version)));
+                {"name":"Журнал %d","templateId":"%s","templateVersion":%d,"locationId":1}
+                """.formatted(version, template, version)));
     }
 
     private JsonNode body(ResultActions result) throws Exception {

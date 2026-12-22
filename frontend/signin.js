@@ -9,7 +9,7 @@ const navigation = document.querySelector('.navigation')
 const bar = document.querySelector('.action-bar')
 const page = document.querySelector('#page')
 const roles = { owner: 'Владелец', manager: 'Менеджер', employee: 'Сотрудник' }
-const statuses = { active: 'Активный', archived: 'Архивный', completed: 'Завершён' }
+const statuses = { draft: 'Черновик', active: 'Активный', archived: 'Архивный', completed: 'Завершён' }
 
 function link(text, href, style = 'journal-link') {
   const anchor = element('a', style, text)
@@ -55,11 +55,20 @@ function showProfile(session) {
 }
 
 async function journals() {
+  const options = await api('/api/v1/directory/options')
+  const locations = new Map(options.locations.map(item => [String(item.id), item.name]))
+  const employees = new Map(options.employees.map(item => [item.memberUid, item.fullName]))
+  function summary(journal) {
+    const location = journal.locationId == null ? 'Филиал не выбран'
+      : locations.get(String(journal.locationId)) ?? 'Филиал № ' + journal.locationId
+    const responsible = employees.get(journal.responsibleUid)
+    return [statuses[journal.status], location, responsible].filter(Boolean).join(' · ')
+  }
   const id = location.pathname.match(/^\/journals\/([0-9a-f-]{36})$/)?.[1]
   if (id) {
     const journal = journalCard(await api('/api/v1/journals/' + id))
     bar.append(link('К списку журналов', '/journals'))
-    page.append(element('h2', '', journal.name), element('p', '', statuses[journal.status] + ' · Филиал № ' + journal.locationId),
+    page.append(element('h2', '', journal.name), element('p', '', summary(journal)),
       element('h3', '', 'Столбцы журнала'))
     const fields = element('ol')
     for (const field of journal.columns) fields.append(element('li', '', field.name))
@@ -76,7 +85,7 @@ async function journals() {
   for (const journal of data.items) {
     const row = element('p')
     row.append(link(journal.name, '/journals/' + journal.id),
-      ' · Филиал № ' + journal.locationId + ' · ' + statuses[journal.status])
+      ' · ' + summary(journal))
     page.append(row)
   }
 }

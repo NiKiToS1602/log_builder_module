@@ -44,14 +44,18 @@ public class DirectoryClient {
         return RestClient.builder().baseUrl(properties.getBaseUrl().toString()).requestFactory(factory);
     }
 
-    synchronized Snapshot snapshot(String resource) {
+    Snapshot snapshot(String resource) {
+        return snapshot(resource, true);
+    }
+
+    synchronized Snapshot snapshot(String resource, boolean includeInactive) {
         var rows = new ArrayList<JsonNode>();
         var seen = new java.util.HashSet<String>();
         String pageCursor = null;
         String deltaCursor = null;
         for (int page = 0; page < properties.getMaxPages(); page++) {
             Map<String, String> query = pageCursor == null
-                ? Map.of("include_inactive", "true", "limit", Integer.toString(properties.getPageSize()))
+                ? Map.of("include_inactive", Boolean.toString(includeInactive), "limit", Integer.toString(properties.getPageSize()))
                 : Map.of("page_cursor", pageCursor);
             var body = get("/api/v1/external/directory/" + resource, query);
             String currentDelta = cursor(body, "delta_cursor");

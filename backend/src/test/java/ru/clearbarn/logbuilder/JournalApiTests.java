@@ -19,6 +19,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 import ru.clearbarn.logbuilder.access.JournalAccess;
 import ru.clearbarn.logbuilder.access.JournalAccess.Role;
@@ -57,6 +58,9 @@ class JournalApiTests {
             .andExpect(jsonPath("$.paths['/api/v1/journals'].post.responses['201']").exists())
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}'].get").exists())
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}'].put").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/activate'].post").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/complete'].post").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/directory/options'].get").exists())
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}'].delete.responses['204']").exists());
     }
 
@@ -148,6 +152,7 @@ class JournalApiTests {
         var entry = insertPendingEntry(fixture, journal);
         String url = API + "/" + journal;
 
+        transition(access, url, "complete", 0).andExpect(status().isConflict());
         mvc.perform(delete(url).requestAttr(REQUEST_ATTRIBUTE, access).param("version", "0"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.detail").value("Подтвердите все записи перед архивацией журнала."));
@@ -435,6 +440,185 @@ class JournalApiTests {
             Integer.class, fixture.organization()));
     }
 
+    @Test
+    void simultaneousCreatesWithTheSameNameCommitOnlyOnce() throws Exception {
+        var fixture = seed(4905);
+        var access = fixture.access(Role.MANAGER, 1L);
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Integer> create = () -> {
+                start.await(5, TimeUnit.SECONDS);
+                return mvc.perform(post(API).requestAttr(REQUEST_ATTRIBUTE, access).contentType("application/json")
+                    .content(createBody(fixture, 1, 0))).andReturn().getResponse().getStatus();
+            };
+            var first = executor.submit(create);
+            var second = executor.submit(create);
+            assertEquals(Set.of(201, 409), Set.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)));
+        }
+        assertEquals(1, sql.queryForObject("select count(*) from journal where organization_id=4905", Integer.class));
+        assertEquals(1, sql.queryForObject("select count(*) from audit_event where organization_id=4905", Integer.class));
+    }
+
+    @Test
+    void draftsPreserveSchemaAndFollowVersionedLifecycle() throws Exception {
+        var fixture = seed(4901);
+        var access = fixture.access(Role.MANAGER, 1L, 2L);
+        var draft = createDraft(fixture, access);
+        String url = API + "/" + journalId(draft);
+        var snapshot = json.readTree(draft.getResponse().getContentAsByteArray()).get("columns");
+        mvc.perform(get(API).param("status", "draft").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.items.length()").value(1));
+        mvc.perform(get(url).requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.journal.status").value("draft"))
+            .andExpect(jsonPath("$.schedule.frequency").value("weekly"))
+            .andExpect(jsonPath("$.schedule.weekdays[0]").value(1));
+        for (var denied : List.of(fixture.access(Role.EMPLOYEE, 1L), fixture.access(Role.MANAGER),
+                new JournalAccess(4901, UUID.randomUUID(), Role.MANAGER, Set.of(1L)))) {
+            mvc.perform(get(url).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(status().isNotFound());
+            mvc.perform(get(API).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(jsonPath("$.items").isEmpty());
+        }
+        assertThrows(DataIntegrityViolationException.class, () -> insertPendingEntry(fixture, journalId(draft)));
+        transition(access, url, "activate", 0).andExpect(status().is(422));
+        transition(access, url, "complete", 0).andExpect(status().isConflict());
+        var assignment = assignment(fixture);
+        edit(access, url, assignment).andExpect(status().isOk())
+            .andExpect(jsonPath("$.journal.version").value(1))
+            .andExpect(jsonPath("$.journal.locationId").value(1))
+            .andExpect(jsonPath("$.journal.responsibleUid").value(fixture.member().toString()));
+        edit(access, url, assignment).andExpect(status().isConflict());
+        transition(access, url, "activate", 0).andExpect(status().isConflict());
+        transition(access, url, "activate", 1).andExpect(status().is(422));
+        setLegalEntity(fixture);
+        var active = transition(access, url, "activate", 1).andExpect(status().isOk())
+            .andExpect(jsonPath("$.journal.status").value("active"))
+            .andExpect(jsonPath("$.journal.version").value(2))
+            .andExpect(jsonPath("$.schedule.frequency").value("daily")).andReturn();
+        assertEquals(snapshot, json.readTree(active.getResponse().getContentAsByteArray()).get("columns"));
+        transition(access, url, "activate", 2).andExpect(status().isConflict());
+        edit(access, url, """
+            {"version":2,"name":"Смена","locationId":2}
+            """).andExpect(status().isConflict());
+        transition(access, url, "complete", 1).andExpect(status().isConflict());
+        transition(fixture.access(Role.EMPLOYEE, 1L), url, "complete", 2).andExpect(status().isForbidden());
+        transition(access, url, "complete", 2).andExpect(status().isOk())
+            .andExpect(jsonPath("$.journal.status").value("completed"))
+            .andExpect(jsonPath("$.journal.completedAt").isString());
+        mvc.perform(get(API).requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(API).param("status","completed").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.items[0].version").value(3));
+        edit(access, url, updateBody(fixture, 3)).andExpect(status().isConflict());
+        mvc.perform(delete(url).param("version","3").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(url).requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.journal.status").value("archived"))
+            .andExpect(jsonPath("$.journal.completedAt").isString())
+            .andExpect(jsonPath("$.journal.version").value(4));
+        assertEquals(List.of("draft_created", "draft_updated", "journal_activated", "journal_completed", "journal_archived"),
+            sql.queryForList("""
+                select event_type from audit_event where journal_id=? order by (after_data->>'version')::bigint
+                """, String.class, journalId(draft)));
+    }
+
+    @Test
+    void activationRechecksTemplateNameAndCurrentAssignments() throws Exception {
+        var fixture = seed(4902);
+        var access = fixture.access(Role.OWNER, 1L, 2L);
+        var url = API + "/" + journalId(createDraft(fixture, access));
+        setLegalEntity(fixture);
+        edit(access, url, assignment(fixture).replace("\"locationId\":1", "\"locationId\":2"))
+            .andExpect(status().is(422));
+        edit(access, url, assignment(fixture)).andExpect(status().isOk());
+        transition(fixture.access(Role.OWNER, 2L), url, "activate", 1).andExpect(status().isNotFound());
+        sql.update("delete from directory_active_member_location where organization_id=4902");
+        transition(access, url, "activate", 1).andExpect(status().is(422));
+        sql.update("insert into directory_active_member_location values(4902,?,1)", fixture.member());
+        var other = insertJournal(fixture, 2, UUID.randomUUID().toString());
+        sql.update("update journal set name=' смена ' where id=?", other);
+        transition(access, url, "activate", 1).andExpect(status().isConflict());
+        sql.update("update journal set name='Другой' where id=?", other);
+        sql.update("update template set version=version+1 where organization_id=4902");
+        transition(access, url, "activate", 1).andExpect(status().isConflict());
+        mvc.perform(get(url).requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.journal.status").value("draft"))
+            .andExpect(jsonPath("$.journal.version").value(1));
+    }
+
+    @Test
+    void discardsOnlyUnassignedDraftsAndKeepsAudit() throws Exception {
+        var fixture = seed(4903);
+        var access = fixture.access(Role.MANAGER, 1L);
+        var url = API + "/" + journalId(createDraft(fixture, access));
+        edit(access, url, assignment(fixture)).andExpect(status().isOk());
+        mvc.perform(delete(url).param("version","1").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isConflict());
+        edit(access, url, """
+            {"name":"Смена","version":1,"locationId":null,"responsibleUid":null}
+            """).andExpect(status().isOk()).andExpect(jsonPath("$.journal.version").value(2));
+        mvc.perform(delete(url).param("version","1").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isConflict());
+        mvc.perform(delete(url).param("version","2").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isNoContent());
+        mvc.perform(get(url).requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(status().isNotFound());
+        mvc.perform(get(API).param("includeArchived","true").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(jsonPath("$.items").isEmpty());
+        assertEquals(1, sql.queryForObject("""
+            select count(*) from audit_event where organization_id=4903 and event_type='draft_deleted'
+            """, Integer.class));
+    }
+
+    @Test
+    void rejectsUnsupportedStatusWrongBranchAndStaleResponsible() throws Exception {
+        var fixture = seed(4904);
+        var access = fixture.access(Role.MANAGER, 1L, 2L);
+        var body = createBody(fixture, 2, 0);
+        for (var extra : List.of("\"status\":\"completed\"", "\"responsibleUid\":\"" + fixture.member() + "\"")) {
+            mvc.perform(post(API).requestAttr(REQUEST_ATTRIBUTE, access).contentType("application/json")
+                .content(body.replace("}", "," + extra + "}"))).andExpect(status().is(422));
+        }
+        var url = API + "/" + journalId(mvc.perform(post(API).requestAttr(REQUEST_ATTRIBUTE, access)
+            .contentType("application/json").content(createBody(fixture, 1, 0))).andExpect(status().isCreated()).andReturn());
+        edit(access, url, updateBody(fixture, 0)).andExpect(status().isOk());
+        sql.update("update directory_member set status='suspended' where organization_id=4904");
+        edit(access, url, updateBody(fixture, 1)).andExpect(status().is(422));
+        edit(access, url, """
+            {"name":"Смена","version":1,"status":"draft"}
+            """).andExpect(status().isBadRequest());
+        sql.update("update directory_location set is_removed=true where organization_id=4904");
+        edit(access, url, """
+            {"name":"Смена","version":1}
+            """).andExpect(status().is(422));
+    }
+
+    private MvcResult createDraft(Fixture fixture, JournalAccess access) throws Exception {
+        return mvc.perform(post(API).requestAttr(REQUEST_ATTRIBUTE, access).contentType("application/json").content("""
+            {"name":"Смена","status":"draft","templateId":"%s","templateVersion":0,
+             "schedule":{"frequency":"weekly","weekdays":[5,1],"interval":1}}
+            """.formatted(fixture.template()))).andExpect(status().isCreated()).andReturn();
+    }
+
+    private void setLegalEntity(Fixture fixture) {
+        sql.update("""
+            update directory_location set source_payload='{"legal_entity":{"name":"Организация"}}'
+            where organization_id=? and location_id=1
+            """, fixture.organization());
+    }
+
+    private String assignment(Fixture fixture) {
+        return """
+            {"name":"Смена","locationId":1,"version":0,"responsibleUid":"%s","startDate":"2026-12-01",
+             "schedule":{"frequency":"daily","interval":2}}
+            """.formatted(fixture.member());
+    }
+
+    private ResultActions edit(JournalAccess access, String url, String data) throws Exception {
+        return mvc.perform(put(url).requestAttr(REQUEST_ATTRIBUTE, access).contentType("application/json").content(data));
+    }
+
+    private ResultActions transition(JournalAccess access, String url, String action, int version) throws Exception {
+        return mvc.perform(post(url + "/" + action).requestAttr(REQUEST_ATTRIBUTE, access)
+            .contentType("application/json").content("{\"version\":" + version + "}"));
+    }
+
     private UUID journalId(MvcResult result) throws Exception {
         var body = json.readTree(result.getResponse().getContentAsByteArray());
         return UUID.fromString(body.path("journal").path("id").asString());
@@ -465,6 +649,9 @@ class JournalApiTests {
             sql.update("""
                 insert into directory_location (organization_id, location_id, status) values (?, 1, 'active'), (?, 2, 'active')
                 """, organization, organization);
+            sql.update("""
+                insert into directory_active_member_location(organization_id,member_uid,location_id) values (?,?,1)
+                """, organization, member);
             sql.update("""
                 insert into template (organization_id, id, name, status, created_by_uid)
                 values (?, ?, 'Шаблон', 'active', ?)

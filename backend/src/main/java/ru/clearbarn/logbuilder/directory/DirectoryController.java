@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
@@ -28,11 +29,22 @@ class DirectoryController {
     private final JdbcTemplate sql;
     private final JsonMapper json;
     private final ObjectProvider<LocalDirectoryPreview> preview;
+    private final JournalDirectory directory;
 
-    DirectoryController(JdbcTemplate sql, JsonMapper json, ObjectProvider<LocalDirectoryPreview> preview) {
+    DirectoryController(JdbcTemplate sql, JsonMapper json, ObjectProvider<LocalDirectoryPreview> preview,
+            JournalDirectory directory) {
         this.sql = sql;
         this.json = json;
         this.preview = preview;
+        this.directory = directory;
+    }
+
+    @GetMapping("/api/v1/directory/options")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    ResponseEntity<JournalDirectory.Options> options(
+            @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+            @RequestParam(required = false) Long locationId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(directory.options(access, locationId));
     }
 
     @GetMapping("/api/v1/directory")
@@ -50,7 +62,7 @@ class DirectoryController {
         }
         long organization = access.organizationId();
         var checkpoints = sql.query("""
-            select updated_at from directory_sync_checkpoint where organization_id=?
+            select updated_at from directory_sync_checkpoint where organization_id=? and resource in ('members','locations')
             """, (row, index) -> row.getTimestamp(1).toInstant(), organization);
         if (checkpoints.size() != 2) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Справочник ещё загружается.");

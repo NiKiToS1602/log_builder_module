@@ -22,6 +22,17 @@ test('create and update use separate versions and never copy local state or the 
   }
 })
 
+test('a draft can be saved before choosing a location and assigned later', () => {
+  const draft = createPayload(template, { name: ' Черновик ' }, { draft: true })
+  assert.equal(draft.status, 'draft')
+  assert.equal(draft.locationId, null)
+  const card = journalCard({ journal: { ...draft, version: 3 }, columns: [] })
+  assert.equal(card.locationId, undefined)
+  assert.equal(updatePayload(card, fields).locationId, 10)
+  assert.equal(updatePayload(card, { name: card.name }).locationId, null)
+  assert.throws(() => createPayload(template, { name: 'Без филиала' }))
+})
+
 test('journal fields retain server IDs, order, zero bounds and the distinction between card and entries', () => {
   const card = journalCard({
     journal: { locationId: 10, responsibleUid: fields.employeeId, status: 'archived', archivedAt: '2026-12-02T12:00:00Z' },
