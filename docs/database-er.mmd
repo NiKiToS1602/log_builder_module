@@ -149,9 +149,11 @@ erDiagram
         uuid entry_id PK,FK
         uuid field_id PK,FK
         text storage_key UK
+        text original_name
         text media_type
         bigint size_bytes
         text sha256
+        bytea content
     }
     audit_event {
         bigint organization_id PK,FK

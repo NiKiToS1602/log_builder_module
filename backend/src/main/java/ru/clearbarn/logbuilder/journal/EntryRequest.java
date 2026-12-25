@@ -3,6 +3,8 @@ package ru.clearbarn.logbuilder.journal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Map;
+import java.util.TreeMap;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.core.JacksonException;
@@ -38,10 +40,19 @@ final class EntryRequest {
         }
     }
 
-    static String hash(EntryApi.Create request) {
+    static String hash(EntryApi.Create request, Map<String, EntryImage> images) {
+        // Keep hashes from JSON-only clients stable across upgrades.
+        if (images.isEmpty()) return sha256(JSON.writeValueAsBytes(request));
+        var files = new TreeMap<String, Object>();
+        images.forEach((id, image) -> files.put(id, Map.of(
+            "name", image.name(), "type", image.mediaType(), "sha256", image.sha256())));
+        return sha256(JSON.writeValueAsBytes(Map.of("entry", request, "images", files)));
+    }
+
+    static String sha256(byte[] bytes) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(JSON.writeValueAsBytes(request)));
+            return HexFormat.of().formatHex(digest.digest(bytes));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }

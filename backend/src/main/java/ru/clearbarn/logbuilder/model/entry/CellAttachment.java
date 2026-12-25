@@ -25,6 +25,7 @@ public class CellAttachment {
     private Long sizeBytes;
 
     private String sha256;
+    private byte[] content;
 
     @CreationTimestamp
     private Instant createdAt;

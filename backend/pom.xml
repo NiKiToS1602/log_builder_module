@@ -16,8 +16,21 @@
 	<properties>
 		<java.version>21</java.version>
 		<maven.compiler.release>${java.version}</maven.compiler.release>
+		<leblon.version>0.3.0</leblon.version>
 	</properties>
 	<dependencies>
+		<dependency>
+			<groupId>org.adelheid</groupId>
+			<artifactId>leblon-imageio-avif</artifactId>
+			<version>${leblon.version}</version>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.adelheid</groupId>
+			<artifactId>leblon-imageio-webp</artifactId>
+			<version>${leblon.version}</version>
+			<scope>runtime</scope>
+		</dependency>
 		<dependency>
 			<groupId>com.nimbusds</groupId>
 			<artifactId>oauth2-oidc-sdk</artifactId>

@@ -4,7 +4,9 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -16,8 +18,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartHttpServletRequest;
 import ru.clearbarn.logbuilder.access.JournalAccess;
 
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
@@ -40,9 +44,44 @@ class EntryController {
             content = @Content(schema = @Schema(implementation = EntryApi.Create.class)))
         @RequestBody byte[] body
     ) {
-        var result = entries.create(access, journalId, key, EntryRequest.parse(body));
+        return created(journalId, entries.create(access, journalId, key, EntryRequest.parse(body), Map.of()));
+    }
+
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    ResponseEntity<EntryApi.Detail> createWithImages(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @RequestHeader("Idempotency-Key") String key,
+        @RequestPart("entry") byte[] body, MultipartHttpServletRequest request
+    ) {
+        return created(journalId, entries.create(access, journalId, key, EntryRequest.parse(body),
+            entries.readImages(access, journalId, request.getMultiFileMap())));
+    }
+
+    private ResponseEntity<EntryApi.Detail> created(UUID journalId, EntryApi.Detail result) {
         return ResponseEntity.created(URI.create("/api/v1/journals/" + journalId + "/entries/" + result.id()))
             .body(result);
+    }
+
+    @PostMapping("/{id}/cells/{columnId}/confirm")
+    EntryApi.Detail confirm(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id, @PathVariable UUID columnId,
+        @RequestBody(required = false) byte[] body
+    ) {
+        if (body != null && body.length > 0) throw EntryRequest.invalid("Подтверждение не принимает данные клиента.");
+        return entries.confirm(access, journalId, id, columnId);
+    }
+
+    @GetMapping("/{id}/cells/{columnId}/image")
+    ResponseEntity<byte[]> image(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id, @PathVariable UUID columnId
+    ) {
+        var image = entries.image(access, journalId, id, columnId);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.getMediaType()))
+            .cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+            .body(image.getContent());
     }
 
     @GetMapping

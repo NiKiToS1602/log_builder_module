@@ -1,5 +1,8 @@
 package ru.clearbarn.logbuilder;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -10,13 +13,16 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
@@ -39,6 +46,7 @@ class EntryApiTests {
     private final long org = TENANTS.incrementAndGet();
     private final UUID author = UUID.randomUUID();
     private final UUID other = UUID.randomUUID();
+    private final JournalAccess colleague = new JournalAccess(org, other, JournalAccess.Role.MANAGER, Set.of(1L));
     private final UUID journal = UUID.randomUUID();
     private final JournalAccess access = new JournalAccess(org, author, JournalAccess.Role.EMPLOYEE, Set.of(1L, 2L));
     private final String url = "/api/v1/journals/" + journal + "/entries";
@@ -182,6 +190,234 @@ class EntryApiTests {
 
     private int count(String table) {
         return sql.queryForObject("select count(*) from " + table + " where journal_id=?", Integer.class, journal);
+    }
+
+    private String cell(String id, String field) {
+        return url + "/" + id + "/cells/" + fields.get(field);
+    }
+
+    @Test
+    void signsOnlyPendingCellsAsTheAuthorizedCurrentUser() throws Exception {
+        var id = read(send("sign", body("\"now\":true", "text"))).get("id").asString();
+        var confirm = cell(id, "later") + "/confirm";
+        mvc.perform(post(confirm)).andExpect(status().isUnauthorized());
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(status().isForbidden());
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, access).contentType("application/json")
+            .content("{\"confirmerUid\":\"" + other + "\"}")).andExpect(status().is(422));
+        mvc.perform(post(cell(id, "now") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isConflict());
+        mvc.perform(post(cell(id, "text") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isNotFound());
+        var skipped = read(send("skip", body("", "now", "later", "text"))).get("id").asString();
+        mvc.perform(post(cell(skipped, "later") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isConflict());
+        assertEquals(1, count("cell_confirmation"));
+        var result = read(mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isOk()));
+        var signature = result.get("values").get(fields.get("later"));
+        assertEquals("filled", result.get("states").get(fields.get("later")).asString());
+        assertEquals(other.toString(), signature.get("confirmerUid").asString());
+        assertEquals("Коллега", signature.get("fullName").asString());
+        assertEquals("manager", signature.get("role").asString());
+        assertNotNull(Instant.parse(signature.get("confirmedAt").asString()));
+        sql.update("update directory_member set full_name='Новое имя' where member_uid=?", other);
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isConflict());
+        var saved = read(mvc.perform(get(url + "/" + id).requestAttr(REQUEST_ATTRIBUTE, access)));
+        assertEquals(signature, saved.get("values").get(fields.get("later")));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update cell_confirmation set full_name_snapshot='X' where entry_id=?", UUID.fromString(id)));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "delete from cell_confirmation where entry_id=?", UUID.fromString(id)));
+        for (var finalId : List.of(id, skipped)) {
+            assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+                "update entry_cell set state='pending' where entry_id=? and field_id=?",
+                UUID.fromString(finalId), UUID.fromString(fields.get("later"))));
+        }
+        assertEquals(other, sql.queryForObject("""
+            select actor_uid from audit_event where journal_id=? and event_type='entry_confirmed'
+            and after_data->>'columnId' = ?
+            """, UUID.class, journal, fields.get("later")));
+        assertEquals(1, sql.update("update journal set status='completed',completed_at=now() where id=?", journal));
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void enforcesSnapshotRulesForEveryRoleAndRequiresImages() throws Exception {
+        var template = UUID.randomUUID();
+        var secondJournal = UUID.randomUUID();
+        var rules = List.of("anyone", "author", "anyone_except_author", "manager", "owner",
+            "manager_or_owner", "selected_members");
+        transactions.executeWithoutResult(tx -> {
+            sql.update("insert into template(organization_id,id,name,status,created_by_uid) values (?,?,'Rules','active',?)",
+                org, template, author);
+            for (var rule : rules) {
+                var field = UUID.randomUUID();
+                sql.update("""
+                    insert into template_field(organization_id,id,template_id,position,type,name,required,
+                        confirmation_rule,confirmation_timing) values (?,?,?,?,'confirmation',?,true,?,'deferred')
+                    """, org, field, template, rules.indexOf(rule), rule, rule);
+                if ("selected_members".equals(rule)) {
+                    sql.update("insert into template_field_approver values (?,?,?)", org, field, other);
+                }
+            }
+            sql.update("""
+                insert into template_field(organization_id,id,template_id,position,type,name,required)
+                values (?,gen_random_uuid(),?,7,'image','scan',true)
+                """, org, template);
+            sql.update("""
+                insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+                values (?,?,?,0,'Проверки',1,'active',?)
+                """, org, secondJournal, template, author);
+        });
+        var columns = new HashMap<String, String>();
+        sql.query("select name,id from journal_field where journal_id=?", rs -> {
+            columns.put(rs.getString(1), rs.getString(2));
+        }, secondJournal);
+        String path = "/api/v1/journals/" + secondJournal + "/entries";
+        String request = "{\"schemaVersion\":0,\"values\":{}}";
+        mvc.perform(post(path).contentType("application/json").content(request)
+            .requestAttr(REQUEST_ATTRIBUTE, access).header("Idempotency-Key", "required")).andExpect(status().is(422));
+        var row = read(mvc.perform(multipart(path).file(new MockMultipartFile("entry", "entry.json",
+                "application/json", request.getBytes(StandardCharsets.UTF_8)))
+            .file(new MockMultipartFile(columns.get("scan"), "scan.png", "image/png", image("png", 0)))
+            .requestAttr(REQUEST_ATTRIBUTE, access).header("Idempotency-Key", "required"))
+            .andExpect(status().isCreated()));
+        var owner = new JournalAccess(org, author, JournalAccess.Role.OWNER, Set.of(1L));
+        var allowed = Map.of("anyone", access, "author", access, "anyone_except_author", colleague,
+            "manager", colleague, "owner", owner, "manager_or_owner", owner, "selected_members", colleague);
+        var denied = Map.of("author", colleague, "anyone_except_author", access, "manager", owner,
+            "owner", colleague, "manager_or_owner", access, "selected_members", owner);
+        for (var rule : rules) {
+            var confirm = path + "/" + row.get("id").asString() + "/cells/" + columns.get(rule) + "/confirm";
+            if (denied.containsKey(rule)) {
+                mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, denied.get(rule))).andExpect(status().isForbidden());
+            }
+            mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, allowed.get(rule))).andExpect(status().isOk());
+        }
+    }
+
+    @Test
+    void concurrentConfirmationsHaveOneWinner() throws Exception {
+        var id = read(send("pending", body("", "text", "now"))).get("id").asString();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Integer> sign = () -> {
+                start.await();
+                return mvc.perform(post(cell(id, "later") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+                    .andReturn().getResponse().getStatus();
+            };
+            var first = pool.submit(sign);
+            var second = pool.submit(sign);
+            start.countDown();
+            assertEquals(Set.of(200, 409), Set.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)));
+        }
+        assertEquals(1, count("cell_confirmation"));
+        assertEquals(2, count("audit_event"));
+    }
+
+    private byte[] image(String format, int rgb) throws Exception {
+        var image = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(1, 1, rgb);
+        var out = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, format, out));
+        return out.toByteArray();
+    }
+
+    private ResultActions upload(JournalAccess user, String key, String body, MockMultipartFile... files)
+            throws Exception {
+        var request = multipart(url).file("entry", body.getBytes(StandardCharsets.UTF_8));
+        for (var file : files) request.file(file);
+        return mvc.perform(request.requestAttr(REQUEST_ATTRIBUTE, user).header("Idempotency-Key", key));
+    }
+
+    @Test
+    void uploadsAndDownloadsSupportedImagesWithStableRetries() throws Exception {
+        var request = body("", "text", "now", "later");
+        var column = fields.get("photo");
+        for (var format : List.of("png", "jpeg", "gif", "webp", "avif")) {
+            var bytes = image(format, 0xff0000);
+            var type = "image/" + format;
+            var file = new MockMultipartFile(column, "scan." + format, type, bytes);
+            var row = read(upload(access, format, request, file).andExpect(status().isCreated()));
+            assertEquals(row, read(upload(access, format, request, file).andExpect(status().isCreated())));
+            assertEquals("filled", row.get("states").get(column).asString());
+            var metadata = row.get("values").get(column);
+            assertEquals(3, metadata.size());
+            assertEquals(type, metadata.get("mediaType").asString());
+            assertEquals(bytes.length, metadata.get("sizeBytes").asInt());
+            var path = cell(row.get("id").asString(), "photo") + "/image";
+            var response = mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isOk())
+                .andReturn().getResponse();
+            assertEquals(type, response.getContentType());
+            assertEquals("no-store", response.getHeader("Cache-Control"));
+            assertEquals("nosniff", response.getHeader("X-Content-Type-Options"));
+            assertArrayEquals(bytes, response.getContentAsByteArray());
+        }
+        upload(access, "png", request, new MockMultipartFile(column, "scan.png", "image/png", image("png", 0)))
+            .andExpect(status().isConflict());
+        send("png", request).andExpect(status().isConflict());
+        assertEquals(5, count("cell_attachment"));
+        assertEquals(5, count("journal_entry"));
+        assertEquals(5, count("audit_event"));
+    }
+
+    @Test
+    void checksAccessForUploadsDownloadsAndConfirmationsAndKeepsClosedImagesReadable() throws Exception {
+        var file = new MockMultipartFile(fields.get("photo"), "photo.png", "image/png", image("png", 0));
+        var request = body("", "text", "now");
+        var row = read(upload(access, "key", request, file).andExpect(status().isCreated()));
+        var id = row.get("id").asString();
+        var image = cell(id, "photo") + "/image";
+        var confirm = cell(id, "later") + "/confirm";
+        mvc.perform(get(image)).andExpect(status().isUnauthorized());
+        mvc.perform(get(cell(id, "flag") + "/image").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isNotFound());
+        for (var denied : List.of(
+            new JournalAccess(org, other, colleague.role(), Set.of(2L)),
+            new JournalAccess(org, other, colleague.role(), Set.of()),
+            new JournalAccess(org + 100, other, colleague.role(), Set.of(1L)))) {
+            upload(denied, "key", request, file).andExpect(status().isNotFound());
+            mvc.perform(get(image).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(status().isNotFound());
+            mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(status().isNotFound());
+        }
+        sql.update("update directory_member set is_removed=true where member_uid=?", other);
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isConflict());
+        sql.update("update directory_member set is_removed=false where member_uid=?", other);
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isOk());
+        sql.update("update journal set status='completed',completed_at=now() where id=?", journal);
+        upload(access, "new", request, file).andExpect(status().isConflict());
+        mvc.perform(get(image).requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(status().isOk());
+    }
+
+    @Test
+    void rejectsBadImagesWithoutSavingAnyPartOfTheEntry() throws Exception {
+        var request = body("\"now\":true", "text");
+        var column = fields.get("photo");
+        var png = image("png", 0);
+        var file = new MockMultipartFile(column, "scan.png", "image/png", png);
+        for (var bad : List.of(
+            new MockMultipartFile(column, "x.png", "image/png", new byte[0]),
+            new MockMultipartFile(column, "x.png", "image/png", java.util.Arrays.copyOf(png, 25)),
+            new MockMultipartFile(column, "x.png", "image/png", new byte[]{1, 2, 3}),
+            new MockMultipartFile(column, "x.png", "image/jpeg", png),
+            new MockMultipartFile(column, "x.png", "image/svg+xml", png),
+            new MockMultipartFile(column, "../x.png", "image/png", png),
+            new MockMultipartFile(fields.get("flag"), "x.png", "image/png", png),
+            new MockMultipartFile(UUID.randomUUID().toString(), "x.png", "image/png", png))) {
+            upload(access, "retry", request, bad).andExpect(status().is(422));
+        }
+        upload(access, "retry", request, new MockMultipartFile(column, "x.png", "image/png", new byte[1048577]))
+            .andExpect(status().is(413));
+        upload(access, "retry", request, file, file).andExpect(status().is(422));
+        upload(access, "retry", body("", "text", "photo", "now"), file).andExpect(status().is(422));
+        upload(access, "retry", body("\"photo\":null", "text", "now"), file).andExpect(status().is(422));
+        upload(access, "retry", body("", "now"), file).andExpect(status().is(422));
+        assertEquals(0, count("journal_entry"));
+        assertEquals(0, count("cell_confirmation"));
+        assertEquals(0, count("cell_attachment"));
+        assertEquals(0, count("audit_event"));
+        var row = read(upload(access, "retry", request, file).andExpect(status().isCreated()));
+        assertEquals(1, row.get("number").asInt());
     }
 
     @Test
