@@ -7,6 +7,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
@@ -15,7 +16,6 @@ import ru.clearbarn.logbuilder.access.JournalAccess;
 import ru.clearbarn.logbuilder.directory.JournalDirectory;
 import ru.clearbarn.logbuilder.journal.JournalApi.Column;
 import ru.clearbarn.logbuilder.model.directory.DirectoryLocation;
-import ru.clearbarn.logbuilder.model.directory.DirectoryMember;
 import ru.clearbarn.logbuilder.model.directory.LocationId;
 import ru.clearbarn.logbuilder.model.entry.CellId;
 import ru.clearbarn.logbuilder.model.entry.EntryCell;
@@ -34,11 +34,11 @@ class EntryFields {
         this.directory = directory;
     }
 
-    List<EntryCell> build(JournalAccess access, DirectoryMember actor, JournalEntry entry,
-                          List<Column> columns, EntryApi.Create request) {
+    List<EntryCell> build(JournalAccess access, Long primaryLocationId, JournalEntry entry,
+                          List<Column> columns, EntryApi.Create request, Set<String> imageIds) {
         var ids = columns.stream().map(c -> c.id().toString()).collect(Collectors.toSet());
         var skipped = request.skippedColumns() == null ? List.<String>of() : request.skippedColumns();
-        if (!ids.containsAll(request.values().keySet()) || !ids.containsAll(skipped)) {
+        if (!ids.containsAll(request.values().keySet()) || !ids.containsAll(skipped) || !ids.containsAll(imageIds)) {
             throw invalid("Неизвестный столбец журнала.");
         }
         var skips = new HashSet<>(skipped);
@@ -52,11 +52,16 @@ class EntryFields {
             var cell = new EntryCell();
             cell.setKey(new CellId(access.organizationId(), entry.getJournalId(), entry.getKey().id(), field.id()));
             cell.setFieldType(field.type());
-            if (skips.contains(id)) {
+            if (imageIds.contains(id)) {
+                if (!"image".equals(field.type()) || skips.contains(id) || request.values().containsKey(id)) {
+                    throw error(field, "Файл допустим только для поля изображения без значения и прочерка.");
+                }
+                cell.setState("filled");
+            } else if (skips.contains(id)) {
                 if ("sequence".equals(field.type())) throw error(field, "Номер нельзя пропустить.");
                 cell.setState("skipped");
             } else {
-                fill(cell, field, request.values().get(id), access, actor, entry.getNumber(), date);
+                fill(cell, field, request.values().get(id), access, primaryLocationId, entry.getNumber(), date);
                 if (field.required() && "empty".equals(cell.getState())) {
                     throw error(field, "Заполните обязательное поле или поставьте прочерк.");
                 }
@@ -67,7 +72,7 @@ class EntryFields {
     }
 
     private void fill(EntryCell cell, Column field, JsonNode input, JournalAccess access,
-                      DirectoryMember actor, long number, LocalDate clientDate) {
+                      Long primary, long number, LocalDate clientDate) {
         boolean empty = input == null || input.isNull();
         cell.setState("filled");
         if ("sequence".equals(field.type()) || !"manual".equals(field.fillMode())) {
@@ -80,7 +85,6 @@ class EntryFields {
                     cell.setDateValue(clientDate);
                 }
                 case "author_primary_location" -> {
-                    Long primary = actor.getPrimaryLocationId();
                     if (primary == null || !activeLocation(access, primary)) cell.setState("empty");
                     else cell.setLocationId(primary);
                 }
@@ -90,7 +94,8 @@ class EntryFields {
             if ("deferred".equals(field.confirmationTiming())) {
                 if (!empty) throw error(field, "Подтверждение выполняется после сохранения.");
                 cell.setState("pending");
-            } else if (empty || !input.isBoolean() || !input.booleanValue() || !canConfirm(access, field)) {
+            } else if (empty || !input.isBoolean() || !input.booleanValue()
+                    || !canConfirm(access, field, access.memberUid())) {
                 throw error(field, "Нужно подтверждение уполномоченного пользователя из текущей сессии.");
             }
         } else if (empty) {
@@ -152,13 +157,15 @@ class EntryFields {
         return location != null && !location.getIsRemoved() && "active".equals(location.getStatus());
     }
 
-    private static boolean canConfirm(JournalAccess access, Column field) {
+    static boolean canConfirm(JournalAccess access, Column field, UUID author) {
         return switch (field.confirmationRule()) {
-            case "anyone", "author" -> true;
-            case "anyone_except_author" -> false;
+            case "anyone" -> true;
+            case "author" -> access.memberUid().equals(author);
+            case "anyone_except_author" -> !access.memberUid().equals(author);
             case "manager" -> access.role() == JournalAccess.Role.MANAGER;
             case "owner" -> access.role() == JournalAccess.Role.OWNER;
-            case "manager_or_owner" -> access.role() != JournalAccess.Role.EMPLOYEE;
+            case "manager_or_owner" -> access.role() == JournalAccess.Role.MANAGER
+                || access.role() == JournalAccess.Role.OWNER;
             case "selected_members" -> field.approverUids().contains(access.memberUid());
             default -> false;
         };

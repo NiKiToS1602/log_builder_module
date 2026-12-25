@@ -90,7 +90,7 @@ confirmation_rule принимает anyone, author, anyone_except_author, manag
 | journal_entry | organization_id, id, journal_id, number bigint, author_uid, created_at, updated_at, version, idempotency_key text NULL, request_hash text NULL | UNIQUE (organization_id, journal_id, number), UNIQUE (organization_id, journal_id, id). number > 0. FK автора. |
 | entry_cell | organization_id, journal_id, entry_id, field_id, field_type text, state text, text_value text NULL, number_value numeric NULL, date_value date NULL, member_uid UUID NULL, location_id bigint NULL, boolean_value boolean NULL | PK (organization_id, journal_id, entry_id, field_id). FK (organization_id, journal_id, entry_id) на journal_entry и (organization_id, journal_id, field_id, field_type) на journal_field. Составные FK на сотрудника и филиал. |
 | cell_confirmation | organization_id, journal_id, entry_id, field_id, confirmer_uid UUID, full_name_snapshot text, role_snapshot text, confirmed_at timestamptz | PK совпадает с ключом ячейки, FK на entry_cell и directory_member. ФИО и роль фиксируются на момент действия. |
-| cell_attachment | organization_id, journal_id, entry_id, field_id, storage_key text, original_name text, media_type text, size_bytes bigint, sha256 text, created_at | PK совпадает с ключом ячейки. FK на entry_cell. UNIQUE (storage_key), 0 < size_bytes <= 1048576. |
+| cell_attachment | organization_id, journal_id, entry_id, field_id, storage_key text, original_name text, media_type text, size_bytes bigint, sha256 text, content bytea NULL, created_at | PK совпадает с ключом ячейки. FK на entry_cell. UNIQUE (storage_key), 0 < size_bytes <= 1048576. |
 
 state принимает empty, skipped, pending, filled. Для empty и skipped все колонки значений пусты. pending допускается только для confirmation и означает ожидание. filled означает наличие значения соответствующего типа. В одной ячейке используется ровно одна колонка значения. Для sequence используется number_value, равный номеру строки. Для confirmation и image данные находятся в связанных таблицах.
 
@@ -104,7 +104,7 @@ CHECK проверяет соответствие field_type и заполнен
 
 Подтверждающий определяется по текущей сессии. Правило проверяется при действии с учётом автора строки и свежего контекста доступа. Для selected_members и manager_or_owner достаточно одного подходящего сотрудника. PK cell_confirmation исключает второе подтверждение, а сервис закрывает переход из skipped или filled. Наличие UID в запросе само по себе не даёт права подтверждения.
 
-В media_type допустимы image/png, image/jpeg, image/webp, image/gif, image/avif. Сервер проверяет содержимое, размер и возможность чтения. storage_key указывает на серверное файловое или объектное хранилище. Перед транзакцией файл помещается во временное хранилище и проверяется. Готовый объект публикуется до фиксации ссылки в БД. При откате остаётся объект без ссылки, который удаляется уборщиком после безопасного интервала. Выдача файла проверяет права на журнал. Публичный URL в таблице отсутствует.
+В media_type допустимы image/png, image/jpeg, image/webp, image/gif, image/avif. Сервер проверяет доступ, размер, формат и возможность чтения перед транзакцией записи. Файлы до 1 МиБ хранятся в PostgreSQL вместе с метаданными, поэтому откат транзакции удаляет и байты. Ограничение сверяет длину content с size_bytes. Для совместимости с прежними метаданными допускается NULL в content. Такие строки возвращают метаданные, а запрос файла даёт 404. storage_key остаётся внутренним уникальным идентификатором. Чтение списка записей не загружает содержимое файлов. Для получения файла сервер проверяет доступ к журналу и полный ключ ячейки.
 
 ## Расписание и история
 
@@ -167,6 +167,7 @@ Audit сохраняет снимки данных действия и позв�
 | V9__add_template_description.sql | Необязательное описание шаблона. Для существующих шаблонов значение равно NULL. |
 | V10__journal_drafts_and_current_assignments.sql | Черновики, защита переходов статуса и филиала, расписание до выбора даты, индекс имён и отдельная синхронизация действующих назначений. |
 | V11__entry_idempotency.sql | Ключ повтора и хеш запроса в journal_entry, частичный уникальный индекс. |
+| V12__attachment_content.sql | Содержимое вложения и проверка его длины. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 

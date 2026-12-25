@@ -38,6 +38,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.http.client.MockClientHttpRequest;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
@@ -207,7 +208,10 @@ class SignInTests {
         login();
         String csrf = csrf();
         String templatePayload = """
-            {"name":"T","columns":[{"name":"Text","type":"text","required":false}]}
+            {"name":"T","columns":[{"name":"Text","type":"text","required":false},
+                {"name":"Photo","type":"image","required":false},
+                {"name":"Review","type":"confirmation","required":true,
+                 "confirmationRule":"manager","confirmationTiming":"deferred"}]}
             """;
         mvc.perform(post("/api/v1/templates").session(session).contentType("application/json").content(templatePayload))
             .andExpect(status().isForbidden());
@@ -238,7 +242,29 @@ class SignInTests {
         mvc.perform(post(entries).session(session).header("Idempotency-Key", "save").header(CSRF, csrf)
             .contentType("application/json").content(row))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.authorUid").value(USER));
+        var columns = mapper.readTree(result.getResponse().getContentAsByteArray()).get("columns");
+        var photo = columns.get(1).get("id").asString();
+        var review = columns.get(2).get("id").asString();
+        byte[] png = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        var upload = multipart(entries).file("entry", row.getBytes(StandardCharsets.UTF_8))
+            .file(new MockMultipartFile(photo, "image.png", "image/png", png))
+            .session(session).header("Idempotency-Key", "upload");
+        mvc.perform(upload).andExpect(status().isForbidden());
+        var saved = mvc.perform(upload.header(CSRF, csrf)).andExpect(status().isCreated()).andReturn();
+        String cells = saved.getResponse().getHeader("Location") + "/cells/";
+        String confirm = cells + review + "/confirm";
+        String image = cells + photo + "/image";
+        mvc.perform(get(image).session(session)).andExpect(status().isOk()).andExpect(content().bytes(png));
+        mvc.perform(post(confirm).session(session)).andExpect(status().isForbidden());
+        context = context.replace("manager", "employee");
+        mvc.perform(post(confirm).session(session).header(CSRF, csrf)).andExpect(status().isForbidden());
+        context = context.replace("employee", "manager");
+        mvc.perform(post(confirm).session(session).header(CSRF, csrf)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.values['" + review + "'].confirmerUid").value(USER));
         context = context.replace("[101]", "[]").replace("manager", "employee");
+        mvc.perform(get(image).session(session)).andExpect(status().isNotFound());
+        mvc.perform(post(confirm).session(session).header(CSRF, csrf)).andExpect(status().isNotFound());
         mvc.perform(post(entries).session(session).header("Idempotency-Key", "save").header(CSRF, csrf)
             .contentType("application/json").content(row)).andExpect(status().isNotFound());
         mvc.perform(get(url).session(session)).andExpect(status().isNotFound());
@@ -246,7 +272,7 @@ class SignInTests {
         mvc.perform(post(JOURNALS).session(session).header(CSRF, csrf).contentType("application/json").content(payload))
             .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/directory").session(session)).andExpect(status().isForbidden());
-        assertEquals(16, checks);
+        assertEquals(24, checks);
     }
 
     @Test
