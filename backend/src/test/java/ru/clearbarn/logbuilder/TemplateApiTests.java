@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -17,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
@@ -47,6 +49,56 @@ class TemplateApiTests {
             .andExpect(jsonPath("$.paths['/api/v1/templates/{id}'].get").exists())
             .andExpect(jsonPath("$.paths['/api/v1/templates/{id}'].put").exists())
             .andExpect(jsonPath("$.paths['/api/v1/templates/{id}'].delete.responses['204']").exists());
+    }
+
+    @Test
+    void onlyOneConcurrentEditCanAdvanceTheTemplateVersionAndItsHistory() throws Exception {
+        var manager = seed(5901);
+        var original = body(create(manager, SIMPLE).andExpect(status().isCreated()));
+        var id = original.at("/template/id").asString();
+        var url = API + "/" + id;
+        var edit = """
+            {"name":"Контроль","version":0,"columns":[{"id":"%s","type":"text","name":"%%s","required":false}]}
+            """.formatted(original.at("/columns/0/id").asString());
+        assertEquals(List.of(200, 409), ConcurrentRequests.statuses(
+            () -> update(manager, url, edit.formatted("Первое")),
+            () -> update(manager, url, edit.formatted("Второе"))));
+        var saved = body(read(manager, url).andExpect(status().isOk()));
+        assertEquals(1, saved.at("/template/version").asInt());
+        assertEquals(saved.at("/columns/0/name").asString(), sql.queryForObject("""
+            select after_data->'columns'->0->>'name' from audit_event where template_id=?::uuid
+              and event_type='template_updated' and before_data->>'version'='0' and after_data->>'version'='1'
+              and actor_uid=? and actor_role_snapshot='manager' and actor_name_snapshot='Тестовый сотрудник'
+            """, String.class, id, manager.memberUid()));
+        archive(manager, url, 0).andExpect(status().isConflict());
+        archive(manager, url, 1).andExpect(status().isNoContent());
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update template_field set name='changed' where template_id=?::uuid", id));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update template set status='active' where id=?::uuid", id));
+        assertEquals(3, sql.queryForObject("select count(*) from audit_event where template_id=?::uuid", Integer.class, id));
+    }
+
+    @Test
+    void removedOrSuspendedEditorCannotMutateTemplatesOrJournals() throws Exception {
+        var manager = seed(5902);
+        var id = body(create(manager, SIMPLE)).at("/template/id").asString();
+        var journalUrl = journal(manager, id, 0).andExpect(status().isCreated()).andReturn().getResponse()
+            .getHeader("Location");
+        for (boolean removed : List.of(false, true)) {
+            sql.update("update directory_member set status=?,is_removed=? where organization_id=?",
+                removed ? "active" : "suspended", removed, manager.organizationId());
+            create(manager, SIMPLE).andExpect(status().isConflict());
+            archive(manager, API + "/" + id, 0).andExpect(status().isConflict());
+            archive(manager, journalUrl, 0).andExpect(status().isConflict());
+            update(manager, journalUrl, """
+                {"name":"Изменено","version":0}
+                """).andExpect(status().isConflict());
+        }
+        read(manager, journalUrl).andExpect(jsonPath("$.journal.version").value(0));
+        read(manager, API + "/" + id).andExpect(jsonPath("$.template.version").value(0));
+        assertEquals(2, sql.queryForObject(
+            "select count(*) from audit_event where organization_id=?", Integer.class, manager.organizationId()));
     }
 
     @Test
@@ -106,6 +158,13 @@ class TemplateApiTests {
 
         archive(manager, url, 1).andExpect(status().isNoContent());
         archive(manager, url, 1).andExpect(status().isNoContent());
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "delete from template_field_approver where organization_id=? and field_id=?::uuid",
+            manager.organizationId(), confirmation));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update("""
+            insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+            values (?,gen_random_uuid(),?::uuid,2,'Из архива',1,'active',?)
+            """, manager.organizationId(), id, manager.memberUid()));
         read(manager, API).andExpect(jsonPath("$.items").isEmpty());
         read(manager, API + "?includeArchived=true").andExpect(jsonPath("$.items[0].id").value(id));
         read(manager, url).andExpect(jsonPath("$.template.status").value("archived"))

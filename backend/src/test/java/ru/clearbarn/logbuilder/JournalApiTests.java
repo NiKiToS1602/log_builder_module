@@ -204,7 +204,7 @@ class JournalApiTests {
                 var pendingEntry = insertPendingEntry(fixture, journal);
                 int writerPid = sql.queryForObject("select pg_backend_pid()", Integer.class);
                 executor.execute(archive);
-                waitForArchiveLock(writerPid);
+                waitForBlockedRequest(writerPid);
                 return pendingEntry;
             });
             archive.get(10, TimeUnit.SECONDS);
@@ -218,8 +218,91 @@ class JournalApiTests {
             .andExpect(jsonPath("$.schedule.frequency").value("daily"))
             .andExpect(jsonPath("$.columns[1].approverUids[0]").value(fixture.member().toString()));
         assertThrows(DataIntegrityViolationException.class, () -> insertPendingEntry(fixture, journal));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "delete from journal_schedule where organization_id=? and journal_id=?", fixture.organization(), journal));
         assertEquals(1, sql.queryForObject("select count(*) from journal_entry where organization_id=? and journal_id=?",
             Integer.class, fixture.organization(), journal));
+    }
+
+    @Test
+    void entryWaitingForArchiveRechecksStatusWithoutConsumingNumberOrWritingAudit() throws Exception {
+        var fixture = seed(5903);
+        var access = fixture.access(Role.MANAGER, 1L);
+        var id = insertJournal(fixture, 1, UUID.randomUUID().toString());
+        var url = API + "/" + id;
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var write = new FutureTask<>(() -> addEntry(access, url).andExpect(status().isConflict()));
+            transactions.executeWithoutResult(tx -> {
+                sql.update("update journal set status='archived',archived_at=now() where id=?", id);
+                int pid = sql.queryForObject("select pg_backend_pid()", Integer.class);
+                pool.execute(write);
+                waitForBlockedRequest(pid);
+            });
+            write.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(1L, sql.queryForObject("select next_entry_number from journal where id=?", Long.class, id));
+        assertEquals(0, sql.queryForObject("select count(*) from journal_entry where journal_id=?", Integer.class, id));
+        assertEquals(0, sql.queryForObject("select count(*) from audit_event where journal_id=?", Integer.class, id));
+    }
+
+    @Test
+    void oneConcurrentJournalEditWinsAndStaleTransitionsLeaveNoEvents() throws Exception {
+        var fixture = seed(5904);
+        var access = fixture.access(Role.MANAGER, 1L);
+        var id = insertJournal(fixture, 1, UUID.randomUUID().toString());
+        var url = API + "/" + id;
+        assertEquals(List.of(200, 409), ConcurrentRequests.statuses(
+            () -> edit(access, url, updateBody(fixture, 0)),
+            () -> edit(access, url, updateBody(fixture, 0).replace("Переименован", "Вторая правка"))));
+        transition(access, url, "complete", 0).andExpect(status().isConflict());
+        mvc.perform(delete(url).requestAttr(REQUEST_ATTRIBUTE, access).param("version", "0"))
+            .andExpect(status().isConflict());
+        assertEquals(1, sql.queryForObject("select count(*) from audit_event where journal_id=?", Integer.class, id));
+        assertEquals(1, sql.queryForObject("""
+            select count(*) from journal j join audit_event a on a.organization_id=j.organization_id and a.journal_id=j.id
+            where j.id=? and j.version=1 and j.status='active' and a.event_type='journal_updated'
+              and a.before_data->>'version'='0' and a.after_data->>'version'='1' and a.after_data->>'name'=j.name
+            """, Integer.class, id));
+    }
+
+    @Test
+    void identicalJournalIdsInTwoOrganizationsKeepEntriesSignaturesAndAuditSeparate() throws Exception {
+        var first = seed(5905);
+        var second = seed(5906);
+        var id = UUID.randomUUID();
+        insertJournal(first, 1, id.toString());
+        insertJournal(second, 1, id.toString());
+        var url = API + "/" + id;
+        var owner = first.access(Role.OWNER, 1L);
+        var other = second.access(Role.OWNER, 1L);
+        var created = addEntry(owner, url).andExpect(status().isCreated()).andReturn().getResponse();
+        var entryUrl = created.getHeader("Location");
+        var columnId = sql.queryForObject("""
+            select id from journal_field where organization_id=? and journal_id=? and type='confirmation'
+            """, UUID.class, first.organization(), id);
+        String confirm = entryUrl + "/cells/" + columnId + "/confirm";
+        for (var denied : List.of(other, first.access(Role.OWNER, 2L), first.access(Role.OWNER))) {
+            mvc.perform(get(entryUrl).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(status().isNotFound());
+            mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, denied)).andExpect(status().isNotFound());
+        }
+        mvc.perform(get(url + "/entries").requestAttr(REQUEST_ATTRIBUTE, other)).andExpect(jsonPath("$.items").isEmpty());
+        addEntry(other, url).andExpect(status().isCreated()).andExpect(jsonPath("$.number").value(1));
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, owner)).andExpect(status().isOk());
+        transition(owner, url, "complete", 0).andExpect(status().isOk());
+        transition(other, url, "complete", 0).andExpect(status().isConflict());
+        assertEquals(List.of("entry_confirmed", "entry_created", "journal_completed"), sql.queryForList("""
+            select event_type from audit_event where organization_id=? and journal_id=? and actor_uid=? order by event_type
+            """, String.class, first.organization(), id, first.member()));
+        assertEquals(List.of("entry_created"), sql.queryForList(
+            "select event_type from audit_event where organization_id=? and journal_id=?",
+            String.class, second.organization(), id));
+    }
+
+    private ResultActions addEntry(JournalAccess access, String journalUrl) throws Exception {
+        return mvc.perform(post(journalUrl + "/entries").requestAttr(REQUEST_ATTRIBUTE, access)
+            .contentType("application/json").header("Idempotency-Key", "save").content("""
+                {"schemaVersion":0,"values":{}}
+                """));
     }
 
     @Test
@@ -711,7 +794,7 @@ class JournalApiTests {
         });
     }
 
-    private void waitForArchiveLock(int writerPid) {
+    private void waitForBlockedRequest(int writerPid) {
         long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
         do {
             if (Boolean.TRUE.equals(sql.queryForObject("""
@@ -723,7 +806,7 @@ class JournalApiTests {
             }
             LockSupport.parkNanos(Duration.ofMillis(20).toNanos());
         } while (System.nanoTime() < deadline);
-        fail("Archive request did not wait for the entry transaction");
+        fail("Request did not wait for the journal lock");
     }
 
     private record Fixture(long organization, UUID member, UUID template) {

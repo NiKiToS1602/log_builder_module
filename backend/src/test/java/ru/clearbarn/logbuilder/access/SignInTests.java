@@ -257,6 +257,12 @@ class SignInTests {
         String image = cells + photo + "/image";
         mvc.perform(get(image).session(session)).andExpect(status().isOk()).andExpect(content().bytes(png));
         mvc.perform(post(confirm).session(session)).andExpect(status().isForbidden());
+        providerStatus = HttpStatus.SERVICE_UNAVAILABLE;
+        mvc.perform(get(image).session(session)).andExpect(status().isServiceUnavailable());
+        mvc.perform(post(confirm).session(session).header(CSRF, csrf)).andExpect(status().isServiceUnavailable());
+        mvc.perform(post(entries).session(session).header("Idempotency-Key", "offline").header(CSRF, csrf)
+            .contentType("application/json").content(row)).andExpect(status().isServiceUnavailable());
+        providerStatus = HttpStatus.OK;
         context = context.replace("manager", "employee");
         mvc.perform(post(confirm).session(session).header(CSRF, csrf)).andExpect(status().isForbidden());
         context = context.replace("employee", "manager");
@@ -272,7 +278,12 @@ class SignInTests {
         mvc.perform(post(JOURNALS).session(session).header(CSRF, csrf).contentType("application/json").content(payload))
             .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/directory").session(session)).andExpect(status().isForbidden());
-        assertEquals(24, checks);
+        assertEquals(27, checks);
+        assertEquals(List.of("entry_confirmed", "entry_created", "entry_created", "journal_created", "template_created"),
+            sql.queryForList("""
+                select event_type from audit_event where organization_id=42 and template_id=?::uuid
+                and actor_uid=?::uuid and actor_role_snapshot='manager' order by event_type
+                """, String.class, template, USER));
     }
 
     @Test
