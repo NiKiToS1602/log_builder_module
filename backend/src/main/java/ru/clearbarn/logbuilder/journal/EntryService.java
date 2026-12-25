@@ -2,9 +2,9 @@ package ru.clearbarn.logbuilder.journal;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -14,9 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
-import ru.clearbarn.logbuilder.model.audit.AuditEvent;
-import ru.clearbarn.logbuilder.model.directory.DirectoryMember;
-import ru.clearbarn.logbuilder.model.directory.MemberId;
+import ru.clearbarn.logbuilder.audit.AuditTrail;
 import ru.clearbarn.logbuilder.model.entry.CellAttachment;
 import ru.clearbarn.logbuilder.model.entry.CellConfirmation;
 import ru.clearbarn.logbuilder.model.entry.CellId;
@@ -27,18 +25,18 @@ import ru.clearbarn.logbuilder.model.shared.OrganizationObjectId;
 
 @Service
 class EntryService {
-    private record Actor(UUID uid, String name, String role, Long primaryLocationId) {}
-
     private final JournalStore journals;
     private final EntryStore entries;
     private final EntryFields fields;
     private final EntityManager entities;
+    private final AuditTrail audit;
 
-    EntryService(JournalStore journals, EntryStore entries, EntryFields fields, EntityManager entities) {
+    EntryService(JournalStore journals, EntryStore entries, EntryFields fields, EntityManager entities, AuditTrail audit) {
         this.journals = journals;
         this.entries = entries;
         this.fields = fields;
         this.entities = entities;
+        this.audit = audit;
     }
 
     // Decode outside the write transaction, after checking access to the journal.
@@ -69,7 +67,7 @@ class EntryService {
         if (!"active".equals(journal.getStatus())) throw conflict("Запись доступна только в активном журнале.");
         if (!journal.getTemplateVersion().equals(request.schemaVersion())) throw conflict("Версия схемы не совпадает.");
 
-        var actor = actor(access);
+        var actor = audit.begin(access);
         var entry = new JournalEntry();
         entry.setKey(new OrganizationObjectId(access.organizationId(), UUID.randomUUID()));
         entry.setJournalId(journalId);
@@ -82,22 +80,26 @@ class EntryService {
         var columns = journals.columns(journal);
         var cells = fields.build(access, actor.primaryLocationId(), entry, columns, request, images.keySet());
         cells.forEach(entities::persist);
+        var signatures = new ArrayList<CellConfirmation>();
         for (var cell : cells) {
             if (!"filled".equals(cell.getState())) continue;
             if ("confirmation".equals(cell.getFieldType())) {
-                sign(cell, actor);
+                signatures.add(sign(cell, actor));
             } else if ("image".equals(cell.getFieldType())) {
                 entities.persist(images.get(cell.getKey().fieldId().toString()).attachment(cell.getKey()));
             }
         }
-        audit(journal, entry, actor, "entry_created",
-            Map.of("number", entry.getNumber(), "schemaVersion", journal.getTemplateVersion(),
-                "imageColumns", images.keySet().stream().sorted().toList(),
-                "skippedColumns", cells.stream().filter(c -> "skipped".equals(c.getState()))
-                    .map(c -> c.getKey().fieldId().toString()).toList()));
         entities.flush();
         entities.refresh(entry);
-        return detail(journal, entry);
+        var saved = detail(journal, entry);
+        // Snapshot the normalized API values. Attachments here contain metadata only.
+        audit.journal(actor, journal, saved.id(), "entry_created", null,
+            Map.of("number", saved.number(), "schemaVersion", saved.schemaVersion(),
+                "authorUid", saved.authorUid(), "createdAt", saved.createdAt().toString(),
+                "values", saved.values(), "states", saved.states(), "skippedColumns", saved.skippedColumns(),
+                "imageColumns", images.keySet().stream().sorted().toList()));
+        signatures.forEach(signature -> recordConfirmation(actor, journal, signature, "on_entry"));
+        return saved;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -143,22 +145,12 @@ class EntryService {
         if (!EntryFields.canConfirm(access, field, entry.getAuthorUid())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нет права подтвердить эту запись.");
         }
-        var actor = actor(access);
+        var actor = audit.begin(access);
         cell.setState("filled");
-        sign(cell, actor);
-        audit(journal, entry, actor, "entry_confirmed", Map.of("columnId", columnId, "state", "filled"));
+        var signature = sign(cell, actor);
         entities.flush();
+        recordConfirmation(actor, journal, signature, "deferred");
         return detail(journal, entry);
-    }
-
-    private Actor actor(JournalAccess access) {
-        var profile = entities.find(DirectoryMember.class, new MemberId(access.organizationId(), access.memberUid()));
-        if (profile == null || profile.getIsRemoved() || !"active".equals(profile.getStatus())
-                || profile.getFullName() == null || profile.getFullName().isBlank()) {
-            throw conflict("Профиль сотрудника недоступен в каталоге.");
-        }
-        return new Actor(access.memberUid(), profile.getFullName(), access.role().name().toLowerCase(Locale.ROOT),
-            profile.getPrimaryLocationId());
     }
 
     private JournalEntry entry(JournalAccess access, UUID journalId, UUID id) {
@@ -173,28 +165,22 @@ class EntryService {
         return entries.details(journal, List.of(entry)).getFirst();
     }
 
-    private void sign(EntryCell cell, Actor actor) {
+    private CellConfirmation sign(EntryCell cell, AuditTrail.Action actor) {
         var confirmation = new CellConfirmation();
         confirmation.setKey(cell.getKey());
         confirmation.setConfirmerUid(actor.uid());
         confirmation.setFullNameSnapshot(actor.name());
         confirmation.setRoleSnapshot(actor.role());
         entities.persist(confirmation);
+        return confirmation;
     }
 
-    private void audit(Journal journal, JournalEntry entry, Actor actor, String type, Map<String, Object> data) {
-        var event = new AuditEvent();
-        event.setKey(new OrganizationObjectId(journal.getKey().organizationId(), UUID.randomUUID()));
-        event.setJournalId(entry.getJournalId());
-        event.setTemplateId(journal.getTemplateId());
-        event.setEntryId(entry.getKey().id());
-        event.setEventType(type);
-        event.setActorUid(actor.uid());
-        event.setActorNameSnapshot(actor.name());
-        event.setActorRoleSnapshot(actor.role());
-        event.setRequestId(UUID.randomUUID());
-        event.setAfterData(data);
-        entities.persist(event);
+    private void recordConfirmation(AuditTrail.Action actor, Journal journal, CellConfirmation signature, String timing) {
+        var columnId = signature.getKey().fieldId();
+        audit.journal(actor, journal, signature.getKey().entryId(), "entry_confirmed",
+            "deferred".equals(timing) ? Map.of("columnId", columnId, "state", "pending") : null,
+            Map.of("columnId", columnId, "state", "filled", "timing", timing,
+                "confirmerUid", signature.getConfirmerUid(), "confirmedAt", signature.getConfirmedAt().toString()));
     }
 
     private static ResponseStatusException conflict(String message) {

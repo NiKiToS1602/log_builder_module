@@ -5,7 +5,6 @@ import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -15,12 +14,10 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
+import ru.clearbarn.logbuilder.audit.AuditTrail;
 import ru.clearbarn.logbuilder.directory.JournalDirectory;
-import ru.clearbarn.logbuilder.model.audit.AuditEvent;
 import ru.clearbarn.logbuilder.model.directory.DirectoryLocation;
-import ru.clearbarn.logbuilder.model.directory.DirectoryMember;
 import ru.clearbarn.logbuilder.model.directory.LocationId;
-import ru.clearbarn.logbuilder.model.directory.MemberId;
 import ru.clearbarn.logbuilder.model.journal.Journal;
 import ru.clearbarn.logbuilder.model.journal.JournalSchedule;
 import ru.clearbarn.logbuilder.model.journal.JournalScheduleId;
@@ -31,12 +28,14 @@ import ru.clearbarn.logbuilder.model.template.JournalTemplate;
 class JournalService {
     private final JournalStore store;
     private final EntityManager entities;
+    private final AuditTrail audit;
     private final JournalDirectory directory;
 
-    JournalService(JournalStore store, EntityManager entities, JournalDirectory directory) {
+    JournalService(JournalStore store, EntityManager entities, JournalDirectory directory, AuditTrail audit) {
         this.directory = directory;
         this.store = store;
         this.entities = entities;
+        this.audit = audit;
     }
 
     @Transactional
@@ -49,7 +48,7 @@ class JournalService {
         }
         validateAssignment(access, request.locationId(), request.responsibleUid(), draft, false);
         checkTemplate(access, request.templateId(), request.templateVersion());
-        String actorName = actorName(access);
+        var action = audit.begin(access);
         var settings = JournalScheduleSettings.from(null).with(request.startDate(), request.schedule(), draft);
 
         var journal = new Journal();
@@ -66,7 +65,7 @@ class JournalService {
         entities.persist(journal);
         entities.flush(); // The database copies the template fields on insert.
         saveSchedule(journal, null, settings);
-        recordChange(access, actorName, journal, draft ? "draft_created" : "journal_created", null, settings);
+        recordChange(action, journal, draft ? "draft_created" : "journal_created", null, settings);
         return detail(journal, settings);
     }
 
@@ -120,7 +119,7 @@ class JournalService {
         boolean settingsChanged = !previous.equals(settings);
         if (nameChanged || !Objects.equals(journal.getResponsibleUid(), request.responsibleUid())
                 || !Objects.equals(journal.getLocationId(), location) || settingsChanged) {
-            String actorName = actorName(access);
+            var action = audit.begin(access);
             var before = auditData(journal, previous);
             journal.setName(name);
             journal.setLocationId(location);
@@ -130,7 +129,7 @@ class JournalService {
                 journal.setUpdatedAt(Instant.now());
             }
             entities.flush();
-            recordChange(access, actorName, journal, draft ? "draft_updated" : "journal_updated", before, settings);
+            recordChange(action, journal, draft ? "draft_updated" : "journal_updated", before, settings);
         }
         return detail(journal, settings);
     }
@@ -178,10 +177,11 @@ class JournalService {
             if (journal.getLocationId() != null || journal.getResponsibleUid() != null || store.hasEntries(journal)) {
                 throw conflict("Удалить можно только черновик без записей и назначений.");
             }
+            var action = audit.begin(access);
             var before = auditData(journal, settings);
             journal.setDeletedAt(Instant.now());
             entities.flush();
-            recordChange(access, actorName(access), journal, "draft_deleted", before, settings);
+            recordChange(action, journal, "draft_deleted", before, settings);
             return;
         }
         transition(access, journal, settings, "archived");
@@ -192,7 +192,7 @@ class JournalService {
             throw conflict("completed".equals(target) ? "Подтвердите все записи перед завершением журнала."
                 : "Подтвердите все записи перед архивацией журнала.");
         }
-        String actorName = actorName(access);
+        var action = audit.begin(access);
         var before = auditData(journal, settings);
         journal.setStatus(target);
         String event = switch (target) {
@@ -208,7 +208,7 @@ class JournalService {
             default -> throw new IllegalArgumentException(target);
         };
         entities.flush();
-        recordChange(access, actorName, journal, event, before, settings);
+        recordChange(action, journal, event, before, settings);
     }
 
     private JournalApi.Detail detail(Journal journal, JournalScheduleSettings settings) {
@@ -278,30 +278,9 @@ class JournalService {
         }
     }
 
-    private String actorName(JournalAccess access) {
-        var actor = entities.find(DirectoryMember.class, new MemberId(access.organizationId(), access.memberUid()));
-        if (actor == null || actor.getFullName() == null || actor.getFullName().isBlank()) {
-            throw conflict("Профиль пользователя ещё недоступен в локальном каталоге.");
-        }
-        return actor.getFullName();
-    }
-
-    private void recordChange(
-        JournalAccess access, String actorName, Journal journal, String type, Map<String, Object> before,
-        JournalScheduleSettings settings
-    ) {
-        var event = new AuditEvent();
-        event.setKey(new OrganizationObjectId(access.organizationId(), UUID.randomUUID()));
-        event.setJournalId(journal.getKey().id());
-        event.setTemplateId(journal.getTemplateId());
-        event.setEventType(type);
-        event.setActorUid(access.memberUid());
-        event.setActorNameSnapshot(actorName);
-        event.setActorRoleSnapshot(access.role().name().toLowerCase(Locale.ROOT));
-        event.setBeforeData(before);
-        event.setAfterData(auditData(journal, settings));
-        event.setRequestId(UUID.randomUUID());
-        entities.persist(event);
+    private void recordChange(AuditTrail.Action action, Journal journal, String type,
+                              Map<String, Object> before, JournalScheduleSettings settings) {
+        audit.journal(action, journal, null, type, before, auditData(journal, settings));
     }
 
     private static Map<String, Object> auditData(Journal journal, JournalScheduleSettings settings) {

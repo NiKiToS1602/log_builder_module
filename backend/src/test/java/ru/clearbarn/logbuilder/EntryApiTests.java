@@ -1,5 +1,6 @@
 package ru.clearbarn.logbuilder;
 
+import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +32,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -56,6 +58,7 @@ class EntryApiTests {
     @Autowired JdbcTemplate sql;
     @Autowired ObjectMapper json;
     @Autowired TransactionTemplate transactions;
+    @Autowired EntityManager entities;
 
     @BeforeEach
     void prepare() {
@@ -194,6 +197,108 @@ class EntryApiTests {
 
     private String cell(String id, String field) {
         return url + "/" + id + "/cells/" + fields.get(field);
+    }
+
+    @Test
+    void auditsNormalizedValuesAndBothSignaturesWithoutFileBytesOrRequestSecrets() throws Exception {
+        var photo = fields.get("photo");
+        var file = new MockMultipartFile(photo, "photo.png", "image/png", image("png", 0));
+        String request = body("\"text\":\"  Проверка  \",\"flag\":false,\"now\":true", "num");
+        var row = read(upload(access, "private-retry-key", request, file).andExpect(status().isCreated()));
+        var id = row.get("id").asString();
+        var confirm = cell(id, "later") + "/confirm";
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isOk());
+        upload(access, "private-retry-key", request, file).andExpect(status().isCreated());
+        mvc.perform(post(confirm).requestAttr(REQUEST_ATTRIBUTE, colleague)).andExpect(status().isConflict());
+        assertEquals(3, count("audit_event"));
+        var events = sql.queryForList("""
+            select event_type, actor_uid, actor_name_snapshot, actor_role_snapshot, request_id,
+                   before_data::text as old_data, after_data::text as new_data
+            from audit_event where organization_id=? and journal_id=? and entry_id=?::uuid
+              and template_id=(select template_id from journal where organization_id=? and id=?)
+            order by case when event_type='entry_created' then 0
+                          when after_data->>'timing'='on_entry' then 1 else 2 end
+            """, org, journal, id, org, journal);
+        assertEquals(3, events.size());
+        var created = events.getFirst();
+        var inline = events.get(1);
+        var deferred = events.getLast();
+        assertEquals("entry_created", created.get("event_type"));
+        assertEquals("entry_confirmed", inline.get("event_type"));
+        assertEquals("entry_confirmed", deferred.get("event_type"));
+        assertEquals(created.get("request_id"), inline.get("request_id"));
+        assertNotEquals(created.get("request_id"), deferred.get("request_id"));
+        assertEquals(author, inline.get("actor_uid"));
+        assertEquals("employee", inline.get("actor_role_snapshot"));
+        assertEquals(other, deferred.get("actor_uid"));
+        assertEquals("Коллега", deferred.get("actor_name_snapshot"));
+        assertEquals("manager", deferred.get("actor_role_snapshot"));
+        var snapshot = json.readTree((String) created.get("new_data"));
+        assertEquals("Проверка", snapshot.get("values").get(fields.get("text")).asString());
+        assertFalse(snapshot.get("values").get(fields.get("flag")).booleanValue());
+        assertEquals(row.get("values").get(photo), snapshot.get("values").get(photo));
+        assertEquals(row.get("states"), snapshot.get("states"));
+        assertEquals("pending", snapshot.get("states").get(fields.get("later")).asString());
+        assertEquals(row.get("skippedColumns"), snapshot.get("skippedColumns"));
+        assertFalse(snapshot.toString().contains("private-retry-key"));
+        assertNull(inline.get("old_data"));
+        assertEquals(fields.get("now"), json.readTree((String) inline.get("new_data")).get("columnId").asString());
+        assertEquals("pending", json.readTree((String) deferred.get("old_data")).get("state").asString());
+        var signed = json.readTree((String) deferred.get("new_data"));
+        assertEquals("deferred", signed.get("timing").asString());
+        assertEquals("filled", signed.get("state").asString());
+        assertEquals(other.toString(), signed.get("confirmerUid").asString());
+        assertEquals(fields.get("later"), signed.get("columnId").asString());
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update audit_event set event_type='altered' where journal_id=?", journal));
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "delete from audit_event where journal_id=?", journal));
+    }
+
+    @Test
+    void rollingBackTheWriteAlsoRollsBackItsAuditAndGeneratedNumber() throws Exception {
+        var request = body("\"now\":true", "text");
+        transactions.executeWithoutResult(tx -> {
+            assertDoesNotThrow(() -> send("rollback", request).andExpect(status().isCreated()));
+            entities.flush();
+            assertEquals(2, count("audit_event"));
+            assertEquals(1, count("cell_confirmation"));
+            tx.setRollbackOnly();
+        });
+        assertEquals(0, count("audit_event"));
+        assertEquals(0, count("cell_confirmation"));
+        assertEquals(0, count("journal_entry"));
+        var retried = read(send("rollback", request).andExpect(status().isCreated()));
+        assertEquals(1, retried.get("number").asLong());
+        assertEquals(2, count("audit_event"));
+    }
+
+    @Test
+    void archivedJournalRejectsNewWritesButAllowsExactRetriesAndReadingExistingFiles() throws Exception {
+        var request = body("\"now\":true", "text", "later");
+        var file = new MockMultipartFile(fields.get("photo"), "photo.png", "image/png", image("png", 0));
+        var row = read(upload(access, "original", request, file).andExpect(status().isCreated()));
+        var id = row.get("id").asString();
+        mvc.perform(delete("/api/v1/journals/" + journal).param("version", "0").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isNoContent());
+        send("new", request).andExpect(status().isConflict());
+        upload(access, "new", request, file).andExpect(status().isConflict());
+        assertEquals(row, read(upload(access, "original", request, file).andExpect(status().isCreated())));
+        mvc.perform(post(cell(id, "later") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isConflict());
+        mvc.perform(get(cell(id, "photo") + "/image").requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isOk());
+        for (String statement : List.of(
+            "update journal_entry set version=version+1 where journal_id=?",
+            "update entry_cell set state='skipped' where field_type='boolean' and journal_id=?",
+            "update cell_attachment set original_name='changed.png' where journal_id=?",
+            "update journal set name='changed' where id=?")) {
+            assertThrows(DataIntegrityViolationException.class, () -> sql.update(statement, journal));
+        }
+        assertEquals(1, count("journal_entry"));
+        assertEquals(1, count("cell_confirmation"));
+        assertEquals(1, count("cell_attachment"));
+        assertEquals(3, count("audit_event"));
     }
 
     @Test
@@ -440,7 +545,22 @@ class EntryApiTests {
     }
 
     @Test
-    void concurrentSubmissionsCommitOneEntryAndOneAuditEvent() throws Exception {
+    void concurrentDistinctEntriesHaveDistinctNumbersAndMatchingAuditEvents() throws Exception {
+        var request = body("", "text", "now", "later");
+        assertEquals(List.of(201, 201), ConcurrentRequests.statuses(
+            () -> send("first", request), () -> send("second", request)));
+        assertEquals(List.of(1L, 2L), sql.queryForList("""
+            select e.number from journal_entry e join audit_event a
+              on a.organization_id=e.organization_id and a.journal_id=e.journal_id and a.entry_id=e.id
+            where e.journal_id=? and a.event_type='entry_created' and e.number=(a.after_data->>'number')::bigint
+            order by e.number
+            """, Long.class, journal));
+        assertEquals(2, count("journal_entry"));
+        assertEquals(2, count("audit_event"));
+    }
+
+    @Test
+    void concurrentRetriesCommitOneEntryAndOneEventPerAction() throws Exception {
         String request = body("\"text\":\"OK\",\"num\":8,\"now\":true");
         var gate = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -459,7 +579,10 @@ class EntryApiTests {
         }
         send("same", request.replace("OK", "changed")).andExpect(status().isConflict());
         assertEquals(1, count("journal_entry"));
-        assertEquals(1, count("audit_event"));
+        assertEquals(List.of("entry_confirmed", "entry_created"), sql.queryForList(
+            "select event_type from audit_event where journal_id=? order by event_type", String.class, journal));
+        assertEquals(1, sql.queryForObject(
+            "select count(distinct request_id) from audit_event where journal_id=?", Integer.class, journal));
         assertEquals(1, count("cell_confirmation"));
     }
 
