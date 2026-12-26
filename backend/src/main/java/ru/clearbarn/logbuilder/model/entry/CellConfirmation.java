@@ -19,6 +19,8 @@ public class CellConfirmation {
 
     private UUID confirmerUid;
 
+    private String idempotencyKey;
+
     private String fullNameSnapshot;
 
     private String roleSnapshot;

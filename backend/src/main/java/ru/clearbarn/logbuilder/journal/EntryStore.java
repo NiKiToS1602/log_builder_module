@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
 import ru.clearbarn.logbuilder.model.entry.CellConfirmation;
+import ru.clearbarn.logbuilder.model.entry.CellId;
 import ru.clearbarn.logbuilder.model.entry.EntryCell;
 import ru.clearbarn.logbuilder.model.entry.JournalEntry;
 import ru.clearbarn.logbuilder.model.journal.Journal;
@@ -31,6 +32,19 @@ class EntryStore {
             .setParameter("org", journal.getKey().organizationId())
             .setParameter("journal", journal.getKey().id())
             .setParameter("author", author)
+            .setParameter("key", key)
+            .getSingleResultOrNull();
+    }
+
+    CellId previousConfirmation(Journal journal, UUID signer, String key) {
+        return entities.createQuery("""
+            select s.key from CellConfirmation s
+            where s.key.organizationId = :org and s.key.journalId = :journal
+                and s.confirmerUid = :signer and s.idempotencyKey = :key
+            """, CellId.class)
+            .setParameter("org", journal.getKey().organizationId())
+            .setParameter("journal", journal.getKey().id())
+            .setParameter("signer", signer)
             .setParameter("key", key)
             .getSingleResultOrNull();
     }

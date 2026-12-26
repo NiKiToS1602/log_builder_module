@@ -565,6 +565,76 @@ class EntryApiTests {
     }
 
     @Test
+    void simultaneousRetriesReturnTheSameSignatureAndNeverBypassAccess() throws Exception {
+        var id = read(send("pending", body("", "text", "now"))).get("id").asString();
+        String key = "retry-signature";
+        confirm(id, colleague, "bad key").andExpect(status().isBadRequest());
+        confirm(id, access, key).andExpect(status().isForbidden());
+        assertEquals(List.of(200, 200), ConcurrentRequests.statuses(
+            () -> confirm(id, colleague, key), () -> confirm(id, colleague, key)));
+        var signed = read(confirm(id, colleague, key).andExpect(status().isOk()));
+        assertFalse(signed.toString().contains(key));
+        confirm(id, colleague, "different").andExpect(status().isConflict());
+        confirm(id, access, key).andExpect(status().isConflict());
+        confirm(id, new JournalAccess(org, other, JournalAccess.Role.MANAGER, Set.of(2L)), key)
+            .andExpect(status().isNotFound());
+        complete().andExpect(status().isOk());
+        assertEquals(signed, read(confirm(id, colleague, key).andExpect(status().isOk())));
+        assertEquals(1, count("cell_confirmation"));
+        assertEquals(3, count("audit_event"));
+    }
+
+    @Test
+    void oneKeyCannotSignTwoEntriesInParallel() throws Exception {
+        var request = body("", "text", "now");
+        var first = read(send("first", request)).get("id").asString();
+        var second = read(send("second", request)).get("id").asString();
+        assertEquals(List.of(200, 409), ConcurrentRequests.statuses(
+            () -> confirm(first, colleague, "same"), () -> confirm(second, colleague, "same")));
+        assertEquals(1, count("cell_confirmation"));
+        assertEquals(3, count("audit_event"));
+        complete().andExpect(status().isConflict());
+    }
+
+    @Test
+    void completionRacingWithSignatureNeverClosesWithPendingCells() throws Exception {
+        var id = read(send("pending", body("", "text", "now"))).get("id").asString();
+        var result = ConcurrentRequests.statuses(() -> confirm(id, colleague, "sign"), this::complete);
+        assertTrue(result.equals(List.of(200, 200)) || result.equals(List.of(200, 409)), result.toString());
+        assertEquals(1, count("cell_confirmation"));
+        if (result.contains(409)) complete().andExpect(status().isOk());
+        complete().andExpect(status().isConflict());
+        assertEquals(3, count("audit_event"));
+        assertEquals("completed", sql.queryForObject("select status from journal where id=?", String.class, journal));
+    }
+
+    @Test
+    void completionAndNewPendingEntryAreMutuallyExclusive() throws Exception {
+        var request = body("", "text", "now");
+        var result = ConcurrentRequests.statuses(() -> send("pending", request), this::complete);
+        var state = sql.queryForObject("select status from journal where id=?", String.class, journal);
+        if ("completed".equals(state)) {
+            assertEquals(List.of(200, 409), result);
+            assertEquals(0, count("journal_entry"));
+        } else {
+            assertEquals("active", state);
+            assertEquals(List.of(201, 409), result);
+            assertEquals(1, count("journal_entry"));
+        }
+        assertEquals(1, count("audit_event"));
+    }
+
+    private ResultActions confirm(String id, JournalAccess user, String key) throws Exception {
+        return mvc.perform(post(cell(id, "later") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, user)
+            .header("Idempotency-Key", key));
+    }
+
+    private ResultActions complete() throws Exception {
+        return mvc.perform(post("/api/v1/journals/" + journal + "/complete").requestAttr(REQUEST_ATTRIBUTE, colleague)
+            .contentType("application/json").content("{\"version\":0}"));
+    }
+
+    @Test
     void concurrentConfirmationsHaveOneWinner() throws Exception {
         var id = read(send("pending", body("", "text", "now"))).get("id").asString();
         var start = new CountDownLatch(1);
