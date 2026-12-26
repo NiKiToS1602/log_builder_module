@@ -1,6 +1,7 @@
 package ru.clearbarn.logbuilder.journal;
 
 import jakarta.persistence.LockModeType;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -27,6 +28,22 @@ class HistoryService {
         var journal = find(access, journalId, filter);
         if (limit < 1 || limit > 100) throw badRequest("Размер страницы должен быть от 1 до 100.");
         return history.page(journal, filter, limit, HistoryStore.Cursor.parse(cursor));
+    }
+
+    byte[] export(JournalAccess access, UUID journalId, HistoryApi.Filter filter, String format) throws IOException {
+        var journal = find(access, journalId, filter);
+        var layout = new HistoryLayout(journal.getName(), journals.columns(journal));
+        try (HistoryReport report = "pdf".equals(format) ? new PdfHistoryReport() : new ExcelHistoryReport()) {
+            report.start(layout.title(), layout.headers());
+            HistoryStore.Cursor cursor = null;
+            do {
+                var page = history.page(journal, filter, 100, cursor);
+                for (var event : page.items()) report.row(layout.values(event));
+                cursor = HistoryStore.Cursor.parse(page.nextCursor());
+                history.clearBatch();
+            } while (cursor != null);
+            return report.finish();
+        }
     }
 
     private Journal find(JournalAccess access, UUID journalId, HistoryApi.Filter filter) {

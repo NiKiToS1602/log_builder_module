@@ -2,6 +2,7 @@ package ru.clearbarn.logbuilder;
 
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -15,6 +16,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -125,6 +130,101 @@ class EntryApiTests {
 
     private JsonNode read(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void exportsTheSameEventsAndSnapshotColumnsAsHistory() throws Exception {
+        String expression = "=1+2";
+        var image = new MockMultipartFile(fields.get("photo"), "осмотр.png", "image/png", image("png", 0xff0000));
+        upload(access, "report", body("\"text\":\"=1+2\",\"num\":-9,\"now\":true", "next"), image)
+            .andExpect(status().isCreated());
+        send("other", body("\"text\":\"Вторая строка\"", "now", "later")).andExpect(status().isCreated());
+        var filter = "?eventType=entry_created&locationId=1";
+        var items = read(mvc.perform(get(history + filter).requestAttr(REQUEST_ATTRIBUTE, access))).get("items");
+        assertEquals(2, items.size());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx", filter)))) {
+            var sheet = book.getSheetAt(0);
+            assertEquals(4, sheet.getPhysicalNumberOfRows());
+            assertEquals("Журнал", sheet.getRow(0).getCell(0).getStringCellValue());
+            assertEquals("photo", sheet.getRow(1).getCell(17).getStringCellValue());
+            for (int i = 0; i < items.size(); i++) {
+                assertEquals(items.get(i).get("entry").get("number").asLong(),
+                    Long.parseLong(sheet.getRow(i + 2).getCell(0).getStringCellValue()));
+            }
+            var row = sheet.getRow(3);
+            assertEquals(CellType.STRING, row.getCell(6).getCellType());
+            assertEquals(expression, row.getCell(6).getStringCellValue());
+            assertEquals("2028-02-29", row.getCell(10).getStringCellValue());
+            assertEquals("—", row.getCell(11).getStringCellValue());
+            assertEquals("Ожидает подтверждения", row.getCell(15).getStringCellValue());
+            assertTrue(row.getCell(16).getStringCellValue().contains("Автор (Сотрудник)"));
+            assertTrue(row.getCell(17).getStringCellValue().contains("осмотр.png"));
+            assertEquals("num вне диапазона", row.getCell(18).getStringCellValue());
+        }
+        try (var pdf = Loader.loadPDF(export("pdf", filter))) {
+            var text = new PDFTextStripper().getText(pdf);
+            assertEquals(2, pdf.getNumberOfPages());
+            assertEquals(2, text.split("ИСТОРИЯ ЖУРНАЛА", -1).length - 1);
+            assertTrue(text.indexOf("Вторая строка") >= 0 && text.indexOf("Вторая строка") < text.indexOf(expression));
+            for (var value : List.of("2028-02-29", "—", "Ожидает подтверждения", "Автор (Сотрудник)",
+                    "осмотр.png", "num вне диапазона")) {
+                assertTrue(text.contains(value), text);
+            }
+        }
+    }
+
+    private byte[] export(String format, String filter) throws Exception {
+        var response = mvc.perform(get(history + "/export." + format + filter).requestAttr(REQUEST_ATTRIBUTE, access))
+            .andExpect(status().isOk()).andReturn().getResponse();
+        assertEquals("no-store", response.getHeader("Cache-Control"));
+        assertTrue(response.getHeader("Content-Disposition").contains(journal + "." + format));
+        return response.getContentAsByteArray();
+    }
+
+    @Test
+    void exportIncludesEveryBatchEvenWhenTimestampsAreEqual() throws Exception {
+        var id = read(send("batch", body("", "now", "later", "text"))).get("id").asString();
+        sql.update("""
+            insert into audit_event(organization_id,id,journal_id,entry_id,event_type,actor_uid,
+                actor_name_snapshot,actor_role_snapshot,occurred_at,request_id)
+            select ?,gen_random_uuid(),?,?,'entry_created',?,'Участник ' || n,'manager',now(),gen_random_uuid()
+                from generate_series(1,101) n
+            """, org, journal, UUID.fromString(id), other);
+        var actors = sql.queryForList("""
+            select actor_name_snapshot from audit_event where journal_id=? and actor_uid=? order by occurred_at desc,id
+            """, String.class, journal, other);
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx", "?actorUid=" + other)))) {
+            var sheet = book.getSheetAt(0);
+            assertEquals(103, sheet.getPhysicalNumberOfRows());
+            for (int i = 0; i < actors.size(); i++) {
+                assertEquals(actors.get(i), sheet.getRow(i + 2).getCell(3).getStringCellValue());
+            }
+        }
+    }
+
+    @Test
+    void exportEnforcesAccessAndHandlesEmptyFiltersAndPageBreaks() throws Exception {
+        var outsider = new JournalAccess(org, author, JournalAccess.Role.OWNER, Set.of(3L));
+        for (String extension : List.of("xlsx", "pdf")) {
+            var path = history + "/export." + extension;
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, outsider)).andExpect(status().isNotFound());
+            mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, access).param("locationId", "2"))
+                .andExpect(status().isNotFound());
+            mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, access).param("eventType", "unknown"))
+                .andExpect(status().isBadRequest());
+        }
+        send("long", body("\"text\":\"" + "Длинное ".repeat(600) + "конец\"", "now", "later"))
+            .andExpect(status().isCreated());
+        try (var pdf = Loader.loadPDF(export("pdf", "?actorUid=" + other))) {
+            assertTrue(new PDFTextStripper().getText(pdf).contains("Нет событий"));
+        }
+        try (var pdf = Loader.loadPDF(export("pdf", ""))) {
+            var text = new PDFTextStripper().getText(pdf);
+            assertTrue(pdf.getNumberOfPages() > 1);
+            assertEquals(pdf.getNumberOfPages(), text.split("ИСТОРИЯ ЖУРНАЛА", -1).length - 1);
+            assertTrue(text.contains("конец"));
+        }
     }
 
     @Test
