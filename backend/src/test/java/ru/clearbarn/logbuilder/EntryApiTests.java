@@ -52,6 +52,7 @@ class EntryApiTests {
     private final UUID journal = UUID.randomUUID();
     private final JournalAccess access = new JournalAccess(org, author, JournalAccess.Role.EMPLOYEE, Set.of(1L, 2L));
     private final String url = "/api/v1/journals/" + journal + "/entries";
+    private final String history = "/api/v1/journals/" + journal + "/history";
     private final Map<String, String> fields = new HashMap<>();
 
     @Autowired MockMvc mvc;
@@ -124,6 +125,68 @@ class EntryApiTests {
 
     private JsonNode read(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void historyUsesBothInclusiveUtcDatesAndPaginatesTiesByUuid() throws Exception {
+        var id = UUID.fromString(read(send("history", body("", "now", "later", "text"))).get("id").asString());
+        var times = List.of("2028-02-28T23:59:59Z", "2028-02-29T00:00:00Z", "2028-02-29T00:00:00Z",
+            "2028-03-01T23:59:59.999999Z", "2028-03-02T00:00:00Z");
+        for (String time : times) {
+            sql.update("""
+                insert into audit_event(organization_id,id,journal_id,entry_id,event_type,actor_uid,
+                    actor_name_snapshot,actor_role_snapshot,occurred_at,request_id)
+                values (?,gen_random_uuid(),?,?,'entry_created',?,'Автор','employee',?::timestamptz,gen_random_uuid())
+                """, org, journal, id, other, time);
+        }
+        var expected = sql.queryForList("""
+            select id::text from audit_event where journal_id=? and actor_uid=? and occurred_at >= '2028-02-29 00:00Z'
+                and occurred_at < '2028-03-02 00:00Z' order by occurred_at desc,id
+            """, String.class, journal, other);
+        assertEquals(3, expected.size());
+        String cursor = null;
+        for (var event : expected) {
+            var request = get(history).requestAttr(REQUEST_ATTRIBUTE, access).param("limit", "1")
+                .param("actorUid", other.toString()).param("from", "2028-02-29").param("to", "2028-03-01").param("locationId", "1");
+            if (cursor != null) request.param("cursor", cursor);
+            var page = read(mvc.perform(request).andExpect(status().isOk()));
+            assertEquals(1, page.get("items").size());
+            assertEquals(event, page.get("items").get(0).get("id").asString());
+            cursor = page.get("nextCursor").isNull() ? null : page.get("nextCursor").asString();
+        }
+        assertNull(cursor);
+    }
+
+    @Test
+    void historySeparatesActorFromAuthorAndScopesEveryFilter() throws Exception {
+        var id = read(send("one", body("\"now\":true", "text"))).get("id").asString();
+        mvc.perform(post(cell(id, "later") + "/confirm").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isOk());
+        send("two", body("", "now", "text")).andExpect(status().isCreated());
+        sql.update("update directory_member set full_name='Другое имя' where member_uid=?", other);
+        var page = read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access)
+            .param("actorUid", other.toString()).param("authorUid", author.toString())
+            .param("entryId", id).param("eventType", "entry_confirmed")).andExpect(status().isOk()));
+        assertEquals(1, page.get("items").size());
+        var event = page.get("items").get(0);
+        assertEquals("Коллега", event.get("actorName").asString());
+        assertEquals(fields.get("later"), event.get("columnId").asString());
+        assertEquals(id, event.get("entry").get("id").asString());
+        assertEquals(2, read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access)
+            .param("eventType", "entry_created"))).get("items").size());
+        mvc.perform(get(history)).andExpect(status().isUnauthorized());
+        for (var outsider : List.of(new JournalAccess(org, author, JournalAccess.Role.OWNER, Set.of(2L)),
+                new JournalAccess(org + 1, author, JournalAccess.Role.OWNER, Set.of(1L)))) {
+            mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, outsider).param("locationId", "1"))
+                .andExpect(status().isNotFound());
+        }
+        mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access).param("locationId", "2"))
+            .andExpect(status().isNotFound());
+        for (var query : List.of("from=2028-02-30", "from=2028-01-02&to=2028-01-01",
+                "cursor=bad", "limit=101", "eventType=journal_created")) {
+            mvc.perform(get(history + "?" + query).requestAttr(REQUEST_ATTRIBUTE, access))
+                .andExpect(status().isBadRequest());
+        }
     }
 
     @Test
