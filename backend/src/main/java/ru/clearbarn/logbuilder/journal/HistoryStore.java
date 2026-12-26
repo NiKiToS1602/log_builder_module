@@ -52,6 +52,11 @@ class HistoryStore {
         this.entries = entries;
     }
 
+    // Export keeps the database snapshot, but no managed entries or cells from previous batches.
+    void clearBatch() {
+        entities.clear();
+    }
+
     HistoryApi.Page page(Journal journal, HistoryApi.Filter filter, int limit, Cursor cursor) {
         var hql = new StringBuilder("""
             select a.key.id, a.occurredAt, a.eventType, a.actorUid, a.actorNameSnapshot, a.actorRoleSnapshot,
