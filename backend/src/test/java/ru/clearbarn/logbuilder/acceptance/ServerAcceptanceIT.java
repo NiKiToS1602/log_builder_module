@@ -60,6 +60,11 @@ class ServerAcceptanceIT {
                 assertEquals(expected.template(), manager.get(expected.templateUrl(), 200));
                 assertEquals(expected.journal(), manager.get(expected.journalUrl(), 200));
                 assertEquals(expected.entry(), employee.get(expected.entryUrl(), 200));
+                assertEquals(expected.entry(), employee.post(expected.journalUrl() + "/entries", expected.body(),
+                    201, "entry-retry"));
+                var confirm = expected.entryUrl() + "/cells/" + expected.journal().at("/columns/1/id").asString()
+                    + "/confirm";
+                assertEquals(expected.entry(), manager.post(confirm, null, 200, "signature-retry"));
                 var page = manager.get(expected.journalUrl() + "/entries", 200).get("items");
                 assertEquals(1, page.size());
                 assertEquals(expected.entry(), page.get(0));
@@ -122,7 +127,7 @@ class ServerAcceptanceIT {
         String body = """
             {"schemaVersion":%d,"values":{"%s":"Исправно"}}
             """.formatted(journal.at("/journal/templateVersion").asLong(), text);
-        var entry = employee.post(url + "/entries", body, 201);
+        var entry = employee.post(url + "/entries", body, 201, "entry-retry");
         assertEquals(1, entry.get("number").asLong());
         assertEquals(EMPLOYEE.uid().toString(), entry.get("authorUid").asString());
         assertEquals("Исправно", entry.get("values").get(text).asString());
@@ -139,7 +144,7 @@ class ServerAcceptanceIT {
         manager.archive(url, version, 409);
         assertEquals(entry, manager.get(entryUrl, 200));
 
-        var signed = manager.post(confirm, null, 200);
+        var signed = manager.post(confirm, null, 200, "signature-retry");
         assertEquals(entry.get("id"), signed.get("id"));
         assertEquals(entry.get("authorUid"), signed.get("authorUid"));
         assertEquals("Исправно", signed.get("values").get(text).asString());
@@ -205,8 +210,12 @@ class ServerAcceptanceIT {
         }
 
         JsonNode post(String path, String body, int status) throws Exception {
+            return post(path, body, status, path.endsWith("/entries") ? UUID.randomUUID().toString() : null);
+        }
+
+        JsonNode post(String path, String body, int status, String key) throws Exception {
             var request = HttpRequest.newBuilder(base.resolve(path)).header("X-CSRF-Token", csrf);
-            if (path.endsWith("/entries")) request.header("Idempotency-Key", UUID.randomUUID().toString());
+            if (key != null) request.header("Idempotency-Key", key);
             if (body != null) request.header("Content-Type", "application/json");
             return send(request.POST(body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body)), status);

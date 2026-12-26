@@ -89,7 +89,7 @@ confirmation_rule принимает anyone, author, anyone_except_author, manag
 |---|---|---|
 | journal_entry | organization_id, id, journal_id, number bigint, author_uid, created_at, updated_at, version, idempotency_key text NULL, request_hash text NULL | UNIQUE (organization_id, journal_id, number), UNIQUE (organization_id, journal_id, id). number > 0. FK автора. |
 | entry_cell | organization_id, journal_id, entry_id, field_id, field_type text, state text, text_value text NULL, number_value numeric NULL, date_value date NULL, member_uid UUID NULL, location_id bigint NULL, boolean_value boolean NULL | PK (organization_id, journal_id, entry_id, field_id). FK (organization_id, journal_id, entry_id) на journal_entry и (organization_id, journal_id, field_id, field_type) на journal_field. Составные FK на сотрудника и филиал. |
-| cell_confirmation | organization_id, journal_id, entry_id, field_id, confirmer_uid UUID, full_name_snapshot text, role_snapshot text, confirmed_at timestamptz | PK совпадает с ключом ячейки, FK на entry_cell и directory_member. ФИО и роль фиксируются на момент действия. |
+| cell_confirmation | organization_id, journal_id, entry_id, field_id, confirmer_uid UUID, full_name_snapshot text, role_snapshot text, confirmed_at timestamptz, idempotency_key text NULL | PK совпадает с ключом ячейки, FK на entry_cell и directory_member. ФИО и роль фиксируются на момент действия. |
 | cell_attachment | organization_id, journal_id, entry_id, field_id, storage_key text, original_name text, media_type text, size_bytes bigint, sha256 text, content bytea NULL, created_at | PK совпадает с ключом ячейки. FK на entry_cell. UNIQUE (storage_key), 0 < size_bytes <= 1048576. |
 
 state принимает empty, skipped, pending, filled. Для empty и skipped все колонки значений пусты. pending допускается только для confirmation и означает ожидание. filled означает наличие значения соответствующего типа. В одной ячейке используется ровно одна колонка значения. Для sequence используется number_value, равный номеру строки. Для confirmation и image данные находятся в связанных таблицах.
@@ -142,6 +142,10 @@ CHECK проверяет соответствие field_type и заполнен
 
 Подтверждение и завершение используют ту же блокировку journal. Завершение проверяет все ячейки confirmation, допускает filled или skipped и переводит журнал в completed. Это исключает вставку неподтверждённой строки одновременно с завершением.
 
+Ключ повтора отложенной подписи хранится в самой подписи. После блокировки журнала сервер ищет
+его для текущего подписанта. Если ячейка совпадает, сервер только читает запись. Другая ячейка
+даёт 409. Подпись при создании строки использует общий механизм повтора POST записи.
+
 После архивации триггеры запрещают изменения журнала, его расписания, записей, ячеек, файлов и подписей.
 Архивный шаблон и его поля со списками подписантов защищены от изменений. По нему нельзя создать новый
 журнал. Ранее созданные активные журналы продолжают работать по собственным снимкам схемы.
@@ -162,6 +166,7 @@ CHECK проверяет соответствие field_type и заполнен
 | Список шаблонов | template (organization_id, status, name, id) |
 | Строки журнала | UNIQUE journal_entry (organization_id, journal_id, number) |
 | Повтор POST записи | UNIQUE journal_entry (organization_id, journal_id, author_uid, idempotency_key) WHERE idempotency_key IS NOT NULL |
+| Повтор подтверждения | UNIQUE cell_confirmation (organization_id, journal_id, confirmer_uid, idempotency_key) WHERE idempotency_key IS NOT NULL |
 | Строки по периоду | journal_entry (organization_id, journal_id, created_at, id) |
 | Фильтр динамических дат | entry_cell (organization_id, journal_id, field_id, date_value, entry_id) WHERE state = 'filled' |
 | Фильтр чисел | entry_cell (organization_id, journal_id, field_id, number_value, entry_id) WHERE state = 'filled' |
@@ -190,6 +195,7 @@ CHECK проверяет соответствие field_type и заполнен
 | V11__entry_idempotency.sql | Ключ повтора и хеш запроса в journal_entry, частичный уникальный индекс. |
 | V12__attachment_content.sql | Содержимое вложения и проверка его длины. |
 | V13__protect_archived_data.sql | Защита архивных журналов, шаблонов и их полей, расписаний и метаданных записей. |
+| V14__confirmation_idempotency.sql | Необязательный ключ повтора подписи и частичный уникальный индекс. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 

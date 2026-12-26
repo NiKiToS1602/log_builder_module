@@ -50,12 +50,16 @@ class EntryService {
         return images;
     }
 
-    @Transactional
-    EntryApi.Detail create(JournalAccess access, UUID journalId, String key, EntryApi.Create request,
-                           Map<String, EntryImage> images) {
+    private static void validateKey(String key) {
         if (!key.matches("[!-~]{1,128}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректный Idempotency-Key.");
         }
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    EntryApi.Detail create(JournalAccess access, UUID journalId, String key, EntryApi.Create request,
+                           Map<String, EntryImage> images) {
+        validateKey(key);
         // Serialize with other writers and journal closure before checking the request key.
         var journal = journals.find(access, journalId, LockModeType.PESSIMISTIC_WRITE);
         String hash = EntryRequest.hash(request, images);
@@ -84,7 +88,7 @@ class EntryService {
         for (var cell : cells) {
             if (!"filled".equals(cell.getState())) continue;
             if ("confirmation".equals(cell.getFieldType())) {
-                signatures.add(sign(cell, actor));
+                signatures.add(sign(cell, actor, null));
             } else if ("image".equals(cell.getFieldType())) {
                 entities.persist(images.get(cell.getKey().fieldId().toString()).attachment(cell.getKey()));
             }
@@ -131,12 +135,22 @@ class EntryService {
         return attachment;
     }
 
-    @Transactional
-    EntryApi.Detail confirm(JournalAccess access, UUID journalId, UUID id, UUID columnId) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    EntryApi.Detail confirm(JournalAccess access, UUID journalId, UUID id, UUID columnId, String key) {
         var journal = journals.find(access, journalId, LockModeType.PESSIMISTIC_WRITE);
         var entry = entry(access, journalId, id);
+        var cellId = new CellId(access.organizationId(), journalId, id, columnId);
+        // A retry only reads a committed signature, even if the journal has since closed.
+        if (key != null) {
+            validateKey(key);
+            var previous = entries.previousConfirmation(journal, access.memberUid(), key);
+            if (previous != null) {
+                if (!previous.equals(cellId)) throw conflict("Этот ключ использован для другой ячейки.");
+                return detail(journal, entry);
+            }
+        }
         if (!"active".equals(journal.getStatus())) throw conflict("Журнал закрыт.");
-        var cell = entities.find(EntryCell.class, new CellId(access.organizationId(), journalId, id, columnId));
+        var cell = entities.find(EntryCell.class, cellId);
         if (cell == null || !"confirmation".equals(cell.getFieldType())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ячейка подтверждения недоступна.");
         }
@@ -147,7 +161,7 @@ class EntryService {
         }
         var actor = audit.begin(access);
         cell.setState("filled");
-        var signature = sign(cell, actor);
+        var signature = sign(cell, actor, key);
         entities.flush();
         recordConfirmation(actor, journal, signature, "deferred");
         return detail(journal, entry);
@@ -165,10 +179,11 @@ class EntryService {
         return entries.details(journal, List.of(entry)).getFirst();
     }
 
-    private CellConfirmation sign(EntryCell cell, AuditTrail.Action actor) {
+    private CellConfirmation sign(EntryCell cell, AuditTrail.Action actor, String key) {
         var confirmation = new CellConfirmation();
         confirmation.setKey(cell.getKey());
         confirmation.setConfirmerUid(actor.uid());
+        confirmation.setIdempotencyKey(key);
         confirmation.setFullNameSnapshot(actor.name());
         confirmation.setRoleSnapshot(actor.role());
         entities.persist(confirmation);

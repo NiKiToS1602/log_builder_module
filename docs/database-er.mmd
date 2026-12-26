@@ -139,6 +139,7 @@ erDiagram
         uuid entry_id PK,FK
         uuid field_id PK,FK
         uuid confirmer_uid FK
+        text idempotency_key
         text full_name_snapshot
         text role_snapshot
         timestamptz confirmed_at

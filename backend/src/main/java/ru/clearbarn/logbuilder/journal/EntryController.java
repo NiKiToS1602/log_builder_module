@@ -67,10 +67,11 @@ class EntryController {
     EntryApi.Detail confirm(
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
         @PathVariable UUID journalId, @PathVariable UUID id, @PathVariable UUID columnId,
+        @RequestHeader(name = "Idempotency-Key", required = false) String key,
         @RequestBody(required = false) byte[] body
     ) {
         if (body != null && body.length > 0) throw EntryRequest.invalid("Подтверждение не принимает данные клиента.");
-        return entries.confirm(access, journalId, id, columnId);
+        return entries.confirm(access, journalId, id, columnId, key);
     }
 
     @GetMapping("/{id}/cells/{columnId}/image")
