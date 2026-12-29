@@ -1,6 +1,8 @@
 package ru.clearbarn.logbuilder.journal;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Encoding;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.net.URI;
@@ -45,12 +47,18 @@ class EntryController {
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
         @PathVariable UUID journalId, @RequestHeader("Idempotency-Key") String key,
         @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
-            content = @Content(schema = @Schema(implementation = EntryApi.Create.class)))
+            description = "JSON или часть entry и изображения с именами по UUID столбцов",
+            content = {
+                @Content(mediaType = "application/json", schema = @Schema(implementation = EntryApi.Create.class)),
+                @Content(mediaType = "multipart/form-data", schema = @Schema(implementation = EntryApi.CreateForm.class),
+                    encoding = @Encoding(name = "entry", contentType = "application/json"))
+            })
         @RequestBody byte[] body
     ) {
         return created(journalId, entries.create(access, journalId, key, EntryRequest.parse(body), Map.of()));
     }
 
+    @Hidden
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     ResponseEntity<EntryApi.Detail> createWithImages(
@@ -72,12 +80,18 @@ class EntryController {
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
         @PathVariable UUID journalId, @PathVariable UUID id,
         @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
-            content = @Content(schema = @Schema(implementation = EntryApi.Correction.class)))
+            description = "JSON или часть entry и изображения с именами по UUID столбцов",
+            content = {
+                @Content(mediaType = "application/json", schema = @Schema(implementation = EntryApi.Correction.class)),
+                @Content(mediaType = "multipart/form-data", schema = @Schema(implementation = EntryApi.CorrectionForm.class),
+                    encoding = @Encoding(name = "entry", contentType = "application/json"))
+            })
         @RequestBody byte[] body
     ) {
         return corrections.correct(access, journalId, id, EntryRequest.correction(body), Map.of());
     }
 
+    @Hidden
     @PatchMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     EntryApi.Detail correctWithImages(
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,

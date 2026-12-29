@@ -15,6 +15,7 @@ public class BranchTimeZones {
     private final JdbcTemplate sql;
 
     public record Setting(String timeZone, String source) {}
+    @io.swagger.v3.oas.annotations.media.Schema(name = "ZoneUpdate")
     public record Update(String timeZone) {}
 
     BranchTimeZones(JdbcTemplate sql) {

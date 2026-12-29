@@ -1,3 +1,4 @@
+import { imageTypes, prepareImage } from './image.js'
 import { journalDirectory } from './data.js'
 import {
   activateJournalDraft, addJournalEntry, canDeleteJournalDraft, completeJournal, confirmJournalEntry, createJournal, deleteJournalDraft,
@@ -422,7 +423,6 @@ export function renderJournals(page, actionBar, navigate) {
   update()
 }
 
-const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']
 function entryField(column, journal, { locations, employees, members }, author) {
   const { id, name, type, required, mode } = column
   if (type === 'sequence' || mode === 'auto' || mode === 'later') {
@@ -515,8 +515,7 @@ function entryFieldWithSkip(column, field, onChange) {
 
 async function readImage(file) {
   if (!file?.name) return null
-  if (!imageTypes.includes(file.type) || !file.size) throw new Error('Выберите изображение PNG, JPEG, WebP, GIF или AVIF.')
-  if (file.size > 1024 * 1024) throw new Error('Размер изображения должен быть не больше 1 МБ.')
+  file = await prepareImage(file)
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.addEventListener('load', () => resolve({ name: file.name, url: reader.result }))

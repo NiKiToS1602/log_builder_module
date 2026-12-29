@@ -36,6 +36,8 @@ import ru.clearbarn.logbuilder.access.JournalAccess;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import org.springframework.http.HttpMethod;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -1118,5 +1120,54 @@ class EntryApiTests {
             assertEquals(2,pdf.getNumberOfPages());
             assertTrue(new PDFTextStripper().getText(pdf).contains("2026-12-02T00:00+05:00"));
         }
+    }
+
+
+    @Test
+    void scheduleDoesNotFabricateRowsOrPreventAnEarlyEntryAndReplay() throws Exception {
+        mvc.perform(put("/api/v1/journals/" + journal)
+            .requestAttr(REQUEST_ATTRIBUTE, colleague).contentType("application/json").content("""
+                {"name":"Weekly","version":0,"startDate":"2099-12-01",
+                 "schedule":{"frequency":"weekly","weekdays":[1,3],"interval":1}}
+                """)).andExpect(status().isOk());
+        assertTrue(read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access))).get("items").isEmpty());
+        String request = body("\"text\":\"Count\",\"now\":true", "later");
+        var first = read(send("same", request).andExpect(status().isCreated()));
+        assertEquals(first, read(send("same", request).andExpect(status().isCreated())));
+        send("same", request.replace("Count", "Other")).andExpect(status().isConflict());
+        assertEquals(2, read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access))).get("items").size());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx", "?eventType=entry_created")))) {
+            assertEquals(2, book.getSheetAt(0).getLastRowNum());
+        }
+        try (var pdf = Loader.loadPDF(export("pdf", "?eventType=entry_created"))) {
+            assertTrue(new PDFTextStripper().getText(pdf).contains("Count"));
+        }
+    }
+
+    @Test
+    void imageCorrectionArchivesTheBytesAndStopsAtTheFirstSignature() throws Exception {
+        var field = fields.get("photo");
+        var original = image("png", 0);
+        var replacement = image("png", 0xff0000);
+        var row = read(upload(access, "original", body("", "text", "now"),
+            new MockMultipartFile(field, "old.png", "image/png", original)).andExpect(status().isCreated()));
+        String id = row.get("id").asString();
+        for (int version = 0; version <= 1; version++) {
+            var change = "{\"version\":" + version + ",\"reason\":\"Updated photo\",\"values\":{}}";
+            var result = mvc.perform(multipart(HttpMethod.PATCH, url + "/" + id)
+                .file("entry", change.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .file(new MockMultipartFile(field, "new.png", "image/png", replacement))
+                .requestAttr(REQUEST_ATTRIBUTE, colleague));
+            if (version == 0) {
+                result.andExpect(status().isOk());
+                confirm(id, colleague, "sign").andExpect(status().isOk());
+            } else {
+                result.andExpect(status().isConflict());
+            }
+        }
+        assertArrayEquals(original, sql.queryForObject(
+            "select content from attachment_revision where organization_id=?", byte[].class, org));
+        assertArrayEquals(replacement, mvc.perform(get(cell(id, "photo") + "/image")
+            .requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
     }
 }

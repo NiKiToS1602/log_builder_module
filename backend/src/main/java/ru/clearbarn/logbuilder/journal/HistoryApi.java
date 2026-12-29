@@ -18,5 +18,6 @@ public final class HistoryApi {
                         String actorRole, UUID columnId, EntryApi.Detail entry,
                         Map<String, Object> before, Map<String, Object> after) {}
 
+    @io.swagger.v3.oas.annotations.media.Schema(name = "HistoryPage")
     public record Page(List<Event> items, String nextCursor) {}
 }

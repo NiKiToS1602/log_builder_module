@@ -18,6 +18,11 @@
 
 | Операция | Успешный ответ и назначение |
 | --- | --- |
+| GET, PUT, DELETE /directory/locations/{locationId}/time-zone | Чтение в области доступа. Владелец задаёт или сбрасывает зону филиала. |
+| GET /templates/system | 200, массив неизменяемых версий. |
+| POST /journals/{id}/resume | 200, возобновление завершённого журнала. |
+| POST /journals/{id}/restore | 200, восстановление из архива. |
+| PATCH /journals/{id}/entries/{entryId} | 200, обновлённая запись. Только менеджер, JSON или multipart. |
 | GET /directory | 200 `{employees,locations,syncedAt}`. Полный каталог организации доступен владельцу. В локальном просмотре есть отдельный ключ только для чтения. |
 | GET /directory/options | 200 `{locations, employees}` для форм всех ролей. Параметр `locationId` фильтрует обе выборки по разрешённому филиалу. |
 | GET /templates?page=0&size=50&includeArchived=false | 200 `{items: TemplateSummary[], page, size, hasNext}`. Размер 1–100. Сортировка по названию и UUID. |
@@ -54,7 +59,7 @@
 
 Фильтры необязательны и действуют вместе. `from` и `to` включают обе календарные даты филиала по времени события.
 `locationId` должен совпадать с филиалом доступного журнала, иначе ответ 404. Права проверяются
-и при чтении архива. `eventType` принимает `entry_created` или `entry_confirmed`. Для выборки по UUID
+и при чтении архива. `eventType` принимает `entry_created`, `entry_corrected` или `entry_confirmed`. Для выборки по UUID
 используйте `entryId` (запись), `authorUid` (автор строки) и `actorUid` (участник события).
 
 В `items[]` приходят `id`, `occurredAt`, `eventType`, `actorUid`, `actorName` и `actorRole` на момент
@@ -229,7 +234,7 @@ PUT активного журнала принимает `name`, `version`, `res
 
 | Форма | Серверная схема |
 | --- | --- |
-| `sequence/text/number/date/employee/location/image/confirmation` | Имена совпадают. Старый `boolean` сохраняется. `next-date` соответствует `next_entry_date`. |
+| `sequence/text/comment/select/checkbox/number/date/employee/location/image/confirmation` | Имена совпадают. Старый `boolean` сохраняется. `next-date` соответствует `next_entry_date`. |
 | `mode=manual` или обычное поле | `fillMode=manual` |
 | `mode=auto` для даты, сотрудника, филиала | `fillMode=current_date/author/author_primary_location` соответственно |
 | Подтверждение `mode=inline/later` | `confirmationTiming=on_entry/deferred`. Для остальных полей время и правило равны null. |
@@ -289,7 +294,7 @@ PUT активного журнала принимает `name`, `version`, `res
   Изменённое тело с тем же ключом, несовпадение версии схемы или новая запись в закрытый журнал дают 409.
   Некорректный JSON или ключ дают 400, ошибки ячеек дают 422. Неудачная операция не расходует номер и ключ.
 
-POST и GET одной записи возвращают `{id, number, schemaVersion, authorUid, createdAt, values, skippedColumns, states, warnings}`.
+POST и GET одной записи возвращают `{id, number, schemaVersion, version, authorUid, createdAt, values, skippedColumns, states, warnings}`.
 В `states` каждому ID соответствует состояние ячейки. Для `skipped`, `pending` и `empty` значение в `values` равно null.
 Подпись представлена объектом `{confirmerUid, fullName, role, confirmedAt}`, вложение содержит
 метаданные `{originalName, mediaType, sizeBytes}`. Выход за границы числа
@@ -329,13 +334,15 @@ ASCII-символов без пробелов. После обрыва соед
 ```js
 const form = new FormData()
 form.append('entry', new Blob([JSON.stringify(entry)], { type: 'application/json' }), 'entry.json')
-form.append(columnId, file)
+form.append(columnId, await prepareImage(file))
 const result = await fetch(`/api/v1/journals/${journalId}/entries`, {
   method: 'POST',
   headers: { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': key },
   body: form
 })
 ```
+
+Функция `prepareImage` из `frontend/image.js` уменьшает слишком большие изображения до JPEG. Для анимации в таком случае сохраняется первый кадр. Для повтора используйте уже подготовленный файл.
 
 Для каждого поля допустим один непустой PNG, JPEG, GIF, WebP или AVIF размером до 1 048 576 байт.
 Передайте MIME-тип файла. Сервер сверяет его с форматом данных и декодирует первый кадр
@@ -348,10 +355,10 @@ const result = await fetch(`/api/v1/journals/${journalId}/entries`, {
 Доступ проверяется при каждом чтении, в том числе после закрытия журнала. Отсутствие файла
 и недоступность журнала дают 404. Публичных ссылок на файлы нет.
 
-## Недостающие операции
+## Границы пилота
 
 * Для шаблонов остаётся подключить формы прототипа к API. Восстановление из архива и физическое
-  удаление неиспользуемых шаблонов на сервере пока недоступны.
+  удаление шаблонов не входят в контракт.
 * Формы локального прототипа для записи и изменения журналов ещё нужно подключить к серверным операциям.
 
 ## Ошибки
@@ -414,3 +421,15 @@ GET /templates/system возвращает массив доступных ве�
 Сервер создаёт независимый снимок. В карточке и списке журналов заполнен только соответствующий идентификатор.
 Библиотека общая, доступна для чтения всем вошедшим, пополняется отдельными миграциями без правки старых версий.
 Два варианта «Наблюдений» служат для демонстрации. Нормативный перечень не утверждён.
+
+## Проверка перед подключением
+
+Схема OpenAPI доступна по GET /v3/api-docs. Для JSON у операций записи и исправления
+используются модели EntryCreate и EntryCorrection. В multipart передайте ту же модель
+как часть entry и каждое изображение отдельной частью. Обновляйте карточку при конфликте
+версии. Не повторяйте автоматически изменение статуса или исправление.
+
+График служит для отображения календаря филиала. Массив times необязателен. Запись разрешена
+вне графика. Пустые даты не создают строк в истории и файлах. По умолчанию одна строка
+соответствует одному событию. Повтор создания с тем же ключом и телом возвращает сохранённую
+запись с её текущими значениями и подписями. Ключ связан с исходным телом даже после исправления.
