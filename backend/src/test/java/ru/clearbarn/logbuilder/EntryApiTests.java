@@ -36,10 +36,14 @@ import ru.clearbarn.logbuilder.access.JournalAccess;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import org.springframework.http.HttpMethod;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
@@ -154,7 +158,7 @@ class EntryApiTests {
             var row = sheet.getRow(3);
             assertEquals(CellType.STRING, row.getCell(6).getCellType());
             assertEquals(expression, row.getCell(6).getStringCellValue());
-            assertEquals("2028-02-29", row.getCell(10).getStringCellValue());
+            assertEquals(items.get(1).at("/entry/createdAt").asString().substring(0, 10), row.getCell(10).getStringCellValue());
             assertEquals("—", row.getCell(11).getStringCellValue());
             assertEquals("Ожидает подтверждения", row.getCell(15).getStringCellValue());
             assertTrue(row.getCell(16).getStringCellValue().contains("Автор (Сотрудник)"));
@@ -166,7 +170,7 @@ class EntryApiTests {
             assertEquals(2, pdf.getNumberOfPages());
             assertEquals(2, text.split("ИСТОРИЯ ЖУРНАЛА", -1).length - 1);
             assertTrue(text.indexOf("Вторая строка") >= 0 && text.indexOf("Вторая строка") < text.indexOf(expression));
-            for (var value : List.of("2028-02-29", "—", "Ожидает подтверждения", "Автор (Сотрудник)",
+            for (var value : List.of(items.get(1).at("/entry/createdAt").asString().substring(0, 10), "—", "Ожидает подтверждения", "Автор (Сотрудник)",
                     "осмотр.png", "num вне диапазона")) {
                 assertTrue(text.contains(value), text);
             }
@@ -303,7 +307,7 @@ class EntryApiTests {
         assertTrue(Instant.parse(row.get("createdAt").asString()).isAfter(start));
         assertEquals(1, values.get(fields.get("№")).asInt());
         assertEquals("осмотр", values.get(fields.get("text")).asString());
-        assertEquals("2028-02-29", values.get(fields.get("today")).asString());
+        assertEquals(row.get("createdAt").asString().substring(0, 10), values.get(fields.get("today")).asString());
         assertEquals("2028-03-01", values.get(fields.get("next")).asString());
         assertEquals(author.toString(), values.get(fields.get("author")).asString());
         assertEquals(2, values.get(fields.get("primary")).asInt());
@@ -887,9 +891,283 @@ class EntryApiTests {
             values (?,?,'2099-12-01','day',1)
             """, org, journal);
         var request = body("", "text", "now").replace("\"clientDate\":\"2028-02-29\",", "");
-        send("date", request).andExpect(status().is(422));
+        send("server-date", request).andExpect(status().isCreated());
         send("date", body("", "text", "now").replace("2028-02-29", "2027-02-29")).andExpect(status().is(422));
         send("date", body("", "text", "now", "today").replace("\"clientDate\":\"2028-02-29\",", ""))
             .andExpect(status().isCreated());
+    }
+
+    private ResultActions reopen(String action, int version, JournalAccess actor) throws Exception {
+        return mvc.perform(post("/api/v1/journals/" + journal + "/" + action).requestAttr(REQUEST_ATTRIBUTE, actor)
+            .contentType("application/json").content("{\"version\":" + version + "}"));
+    }
+
+    @Test
+    void reopensClosedJournalsWithoutReplacingDataOrRepeatingAudit() throws Exception {
+        var row = read(send("initial", body("\"now\":true", "text", "later")));
+        var path = "/api/v1/journals/" + journal;
+        var schema = read(mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, colleague))).get("columns");
+        complete().andExpect(status().isOk());
+        reopen("resume", 1, access).andExpect(status().isForbidden());
+        reopen("resume", 1, new JournalAccess(org, other, JournalAccess.Role.OWNER, Set.of(2L)))
+            .andExpect(status().isNotFound());
+        reopen("resume", 0, colleague).andExpect(status().isConflict());
+        reopen("restore", 1, colleague).andExpect(status().isConflict());
+        reopen("resume", 1, colleague).andExpect(status().isOk());
+        reopen("resume", 1, colleague).andExpect(status().isConflict());
+        mvc.perform(delete(path).param("version", "2").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isNoContent());
+        var restored = read(reopen("restore", 3, colleague).andExpect(status().isOk()));
+        assertEquals(schema, restored.get("columns"));
+        assertTrue(restored.at("/journal/archivedAt").isNull());
+        assertTrue(restored.at("/journal/completedAt").isNull());
+        reopen("restore", 3, colleague).andExpect(status().isConflict());
+        assertEquals(row, read(mvc.perform(get(url + "/" + row.get("id").asString())
+            .requestAttr(REQUEST_ATTRIBUTE, access))));
+        assertEquals(2, read(send("next", body("", "text", "later", "now"))).get("number").asLong());
+        assertEquals(List.of("journal_restored", "journal_resumed"), sql.queryForList("""
+            select event_type from audit_event where journal_id=? and event_type in ('journal_resumed','journal_restored')
+            order by event_type
+            """, String.class, journal));
+    }
+
+    @Test
+    void resumeRejectsOnlyActiveNamesInSameBranch() throws Exception {
+        complete().andExpect(status().isOk());
+        sql.update("""
+            insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+            select organization_id,gen_random_uuid(),template_id,template_version,' журнал ',1,'active',created_by_uid
+            from journal where id=?
+            """, journal);
+        reopen("resume", 1, colleague).andExpect(status().isConflict());
+        sql.update("update journal set name='Другой' where organization_id=? and id<>?", org, journal);
+        sql.update("""
+            insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+            select organization_id,gen_random_uuid(),template_id,template_version,name,2,'active',created_by_uid
+            from journal where id=?
+            """, journal);
+        reopen("resume", 1, colleague).andExpect(status().isOk());
+    }
+
+    private ResultActions correction(String id, JournalAccess actor, String data) throws Exception {
+        return mvc.perform(patch(url + "/" + id).requestAttr(REQUEST_ATTRIBUTE, actor)
+            .contentType("application/json").content(data));
+    }
+
+    private String fixText() {
+        return """
+            {"version":0,"reason":"Опечатка","values":{"%s":"Исправлено"}}
+            """.formatted(fields.get("text"));
+    }
+
+    @Test
+    void correctionsKeepHistoryAndProtectSignatures() throws Exception {
+        var id = read(send("a", body("\"text\":\"Было\"", "now"))).get("id").asString();
+        correction(id, access, fixText()).andExpect(status().isForbidden());
+        correction(id, new JournalAccess(org, other, JournalAccess.Role.OWNER, Set.of(1L)), fixText())
+            .andExpect(status().isForbidden());
+        correction(id, new JournalAccess(org, other, JournalAccess.Role.MANAGER, Set.of(2L)), fixText())
+            .andExpect(status().isNotFound());
+        correction(id, colleague, fixText().replace("Опечатка", "  ")).andExpect(status().is(422));
+        for (String invalid : List.of("later","now","№","author","num")) {
+            correction(id, colleague, fixText().replace(fields.get("text"),fields.get(invalid)))
+                .andExpect(status().is(422));
+        }
+        var result = read(correction(id, colleague, fixText()).andExpect(status().isOk()));
+        assertEquals(1, result.get("version").asInt());
+        assertEquals(author.toString(), result.get("authorUid").asString());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
+        confirm(id, colleague, "confirmed").andExpect(status().isOk());
+        correction(id, colleague, fixText().replace(":0", ":1")).andExpect(status().isConflict());
+        var events = read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, colleague)
+            .param("eventType","entry_corrected")).andExpect(status().isOk())).get("items");
+        assertEquals(1, events.size());
+        var event = events.get(0);
+        assertEquals(other.toString(), event.get("actorUid").asString());
+        assertEquals("Опечатка", event.at("/after/reason").asString());
+        assertEquals("Было", event.at("/before/values/" + fields.get("text")).asString());
+        assertEquals("Исправлено", event.at("/after/values/" + fields.get("text")).asString());
+        try (var pdf = Loader.loadPDF(export("pdf","?eventType=entry_created"))) {
+            assertTrue(new PDFTextStripper().getText(pdf).contains("Исправлено"));
+        }
+        try (var xlsx = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx","?eventType=entry_created")))) {
+            assertEquals("Исправлено", xlsx.getSheetAt(0).getRow(2).getCell(6).getStringCellValue());
+        }
+    }
+
+    @Test
+    void correctionRacingSignatureCannotChangeSignedValue() throws Exception {
+        var id = read(send("race", body("\"text\":\"До\"", "now"))).get("id").asString();
+        var result = ConcurrentRequests.statuses(() -> correction(id, colleague, fixText()),
+            () -> confirm(id, colleague, "sign"));
+        assertTrue(result.equals(List.of(200, 200)) || result.equals(List.of(200, 409)));
+        assertEquals(1, count("cell_confirmation"));
+        var entry = read(mvc.perform(get(url + "/" + id).requestAttr(REQUEST_ATTRIBUTE, access)));
+        assertEquals(result.contains(409) ? "До" : "Исправлено",entry.get("values").get(fields.get("text")).asString());
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update entry_cell set text_value='x' where entry_id=? and field_type='text'", UUID.fromString(id)));
+    }
+
+    @Test
+    void correctionRejectsClosedAndInlineSignedRecords() throws Exception {
+        var id = read(send("closed", body("", "now","text","later"))).get("id").asString();
+        var signed = read(send("inline", body("\"now\":true", "text","later"))).get("id").asString();
+        correction(signed, colleague, fixText()).andExpect(status().isConflict());
+        complete().andExpect(status().isOk());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
+        mvc.perform(delete("/api/v1/journals/" + journal).param("version","1").requestAttr(REQUEST_ATTRIBUTE,colleague))
+            .andExpect(status().isNoContent());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
+    }
+
+    @Test
+    void additionalTypesRoundTripThroughSnapshotHistoryAndExports() throws Exception {
+        var definition = """
+            {"name":"Проверка","columns":[
+                {"type":"comment","name":"Заметка","description":"Две строки","required":true},
+                {"type":"select","name":"Осмотр","options":["Да","Нет"],"required":true},
+                {"type":"checkbox","name":"Готово","required":false}]}
+            """;
+        for (String invalid : List.of("[]", "[\"Да\",\" Да \"]", "[\" \"]", "[null]", "[42]")) {
+            mvc.perform(post("/api/v1/templates").requestAttr(REQUEST_ATTRIBUTE,colleague)
+                .contentType("application/json").content(definition.replace("[\"Да\",\"Нет\"]",invalid)))
+                .andExpect(status().is4xxClientError());
+        }
+        var template = read(mvc.perform(post("/api/v1/templates").requestAttr(REQUEST_ATTRIBUTE,colleague)
+            .contentType("application/json").content(definition)).andExpect(status().isCreated()));
+        var card = read(mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE,colleague)
+            .contentType("application/json").content("""
+            {"name":"Новые поля","templateId":"%s","templateVersion":0,"locationId":1}
+            """.formatted(template.at("/template/id").asString()))).andExpect(status().isCreated()));
+        assertEquals("Две строки",card.at("/columns/0/description").asString());
+        assertEquals(template.at("/columns/1/options"),card.at("/columns/1/options"));
+        var path = "/api/v1/journals/" + card.at("/journal/id").asString();
+        var note = card.at("/columns/0/id").asString();
+        var choice = card.at("/columns/1/id").asString();
+        var flag = card.at("/columns/2/id").asString();
+        var request = """
+            {"schemaVersion":0,"values":{"%s":"Первая\\nВторая","%s":"Да","%s":false}}
+            """.formatted(note, choice, flag);
+        mvc.perform(post(path + "/entries").requestAttr(REQUEST_ATTRIBUTE, access).header("Idempotency-Key","bad")
+            .contentType("application/json").content(request.replace("Да","Иное"))).andExpect(status().is(422));
+        var entry = read(mvc.perform(post(path + "/entries").requestAttr(REQUEST_ATTRIBUTE, access)
+            .header("Idempotency-Key","fields").contentType("application/json").content(request))
+            .andExpect(status().isCreated()));
+        assertEquals("Первая\nВторая",entry.get("values").get(note).asString());
+        assertFalse(entry.get("values").get(flag).booleanValue());
+        assertEquals(entry, read(mvc.perform(get(path + "/history").requestAttr(REQUEST_ATTRIBUTE, access)))
+            .at("/items/0/entry"));
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(mvc.perform(get(path + "/history/export.xlsx")
+                .requestAttr(REQUEST_ATTRIBUTE,access)).andReturn().getResponse().getContentAsByteArray()))) {
+            var row = book.getSheetAt(0).getRow(2);
+            assertEquals("Первая\nВторая",row.getCell(5).getStringCellValue());
+            assertEquals("Да",row.getCell(6).getStringCellValue());
+            assertEquals("Нет",row.getCell(7).getStringCellValue());
+        }
+        try (var pdf = Loader.loadPDF(mvc.perform(get(path + "/history/export.pdf").requestAttr(REQUEST_ATTRIBUTE,access))
+                .andReturn().getResponse().getContentAsByteArray())) {
+            var text = new PDFTextStripper().getText(pdf);
+            for (var value : List.of("Первая","Вторая","Да","Нет")) assertTrue(text.contains(value));
+        }
+    }
+
+    @Test
+    void zoneOverrideSurvivesDirectoryRefreshAndProtectsScope() throws Exception {
+        var path = "/api/v1/directory/locations/1/time-zone";
+        var owner = new JournalAccess(org, author, JournalAccess.Role.OWNER, Set.of(1L));
+        var zone = "{\"timeZone\":\"Asia/Yekaterinburg\"}";
+        assertEquals("UTC", read(mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, access))).get("timeZone").asString());
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,colleague).contentType("application/json").content(zone))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(path.replace("/1/", "/2/")).requestAttr(REQUEST_ATTRIBUTE,owner)
+            .contentType("application/json").content(zone)).andExpect(status().isNotFound());
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,owner).contentType("application/json")
+            .content("{\"timeZone\":\"+05:00\"}")).andExpect(status().is(422));
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,owner).contentType("application/json").content(zone))
+            .andExpect(status().isOk());
+        sql.update("update directory_location set source_payload='{\"time_zone\":\"Europe/Moscow\"}' where organization_id=?",org);
+        var options = read(mvc.perform(get("/api/v1/directory/options").requestAttr(REQUEST_ATTRIBUTE,access)));
+        assertEquals("Asia/Yekaterinburg",options.at("/locations/0/timeZone").asString());
+        assertEquals("Europe/Moscow",options.at("/locations/1/timeZone").asString());
+        var row = read(send("zone",body("", "text","now")));
+        assertEquals(Instant.parse(row.get("createdAt").asString()).atZone(java.time.ZoneId.of("Asia/Yekaterinburg"))
+            .toLocalDate().toString(),row.get("values").get(fields.get("today")).asString());
+        var setting = read(mvc.perform(delete(path).requestAttr(REQUEST_ATTRIBUTE,owner)).andExpect(status().isOk()));
+        assertEquals("Europe/Moscow",setting.get("timeZone").asString());
+        assertEquals("directory",setting.get("source").asString());
+    }
+
+    @Test
+    void historyUsesLocalMidnightAndBothCalendarBoundaries() throws Exception {
+        var id = read(send("midnight",body("", "text","now"))).get("id").asString();
+        sql.update("update directory_location set zone_override='Asia/Yekaterinburg' where organization_id=?",org);
+        for (String instant : List.of("2026-12-01T18:59:59Z","2026-12-01T19:00:00Z",
+                "2026-12-02T18:59:59.999999Z","2026-12-02T19:00:00Z")) {
+            sql.update("""
+                insert into audit_event(organization_id,id,journal_id,entry_id,event_type,actor_uid,
+                    actor_name_snapshot,actor_role_snapshot,occurred_at,request_id)
+                values (?,gen_random_uuid(),?,?,'entry_created',?,'Смена','employee',?::timestamptz,gen_random_uuid())
+                """,org,journal,UUID.fromString(id),other,instant);
+        }
+        String filter = "?from=2026-12-02&to=2026-12-02&actorUid=" + other;
+        var rows = read(mvc.perform(get(history + filter).requestAttr(REQUEST_ATTRIBUTE,access))).get("items");
+        assertEquals(2, rows.size());
+        assertEquals("2026-12-01T19:00:00Z",rows.at("/1/occurredAt").asString());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx",filter)))) {
+            assertEquals("2026-12-02T00:00+05:00",book.getSheetAt(0).getRow(3).getCell(1).getStringCellValue());
+        }
+        try (var pdf = Loader.loadPDF(export("pdf",filter))) {
+            assertEquals(2,pdf.getNumberOfPages());
+            assertTrue(new PDFTextStripper().getText(pdf).contains("2026-12-02T00:00+05:00"));
+        }
+    }
+
+
+    @Test
+    void scheduleDoesNotFabricateRowsOrPreventAnEarlyEntryAndReplay() throws Exception {
+        mvc.perform(put("/api/v1/journals/" + journal)
+            .requestAttr(REQUEST_ATTRIBUTE, colleague).contentType("application/json").content("""
+                {"name":"Weekly","version":0,"startDate":"2099-12-01",
+                 "schedule":{"frequency":"weekly","weekdays":[1,3],"interval":1}}
+                """)).andExpect(status().isOk());
+        assertTrue(read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access))).get("items").isEmpty());
+        String request = body("\"text\":\"Count\",\"now\":true", "later");
+        var first = read(send("same", request).andExpect(status().isCreated()));
+        assertEquals(first, read(send("same", request).andExpect(status().isCreated())));
+        send("same", request.replace("Count", "Other")).andExpect(status().isConflict());
+        assertEquals(2, read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, access))).get("items").size());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx", "?eventType=entry_created")))) {
+            assertEquals(2, book.getSheetAt(0).getLastRowNum());
+        }
+        try (var pdf = Loader.loadPDF(export("pdf", "?eventType=entry_created"))) {
+            assertTrue(new PDFTextStripper().getText(pdf).contains("Count"));
+        }
+    }
+
+    @Test
+    void imageCorrectionArchivesTheBytesAndStopsAtTheFirstSignature() throws Exception {
+        var field = fields.get("photo");
+        var original = image("png", 0);
+        var replacement = image("png", 0xff0000);
+        var row = read(upload(access, "original", body("", "text", "now"),
+            new MockMultipartFile(field, "old.png", "image/png", original)).andExpect(status().isCreated()));
+        String id = row.get("id").asString();
+        for (int version = 0; version <= 1; version++) {
+            var change = "{\"version\":" + version + ",\"reason\":\"Updated photo\",\"values\":{}}";
+            var result = mvc.perform(multipart(HttpMethod.PATCH, url + "/" + id)
+                .file("entry", change.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .file(new MockMultipartFile(field, "new.png", "image/png", replacement))
+                .requestAttr(REQUEST_ATTRIBUTE, colleague));
+            if (version == 0) {
+                result.andExpect(status().isOk());
+                confirm(id, colleague, "sign").andExpect(status().isOk());
+            } else {
+                result.andExpect(status().isConflict());
+            }
+        }
+        assertArrayEquals(original, sql.queryForObject(
+            "select content from attachment_revision where organization_id=?", byte[].class, org));
+        assertArrayEquals(replacement, mvc.perform(get(cell(id, "photo") + "/image")
+            .requestAttr(REQUEST_ATTRIBUTE, access)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
     }
 }

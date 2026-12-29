@@ -3,9 +3,10 @@ package ru.clearbarn.logbuilder.journal;
 import jakarta.persistence.EntityManager;
 import java.time.DateTimeException;
 import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -42,7 +43,7 @@ class HistoryStore {
     }
 
     private record Row(UUID id, Instant time, String type, UUID actor, String name, String role,
-                       String column, JournalEntry entry) {}
+                       String column, JournalEntry entry, Map<String, Object> before, Map<String, Object> after) {}
 
     private final EntityManager entities;
     private final EntryStore entries;
@@ -57,25 +58,25 @@ class HistoryStore {
         entities.clear();
     }
 
-    HistoryApi.Page page(Journal journal, HistoryApi.Filter filter, int limit, Cursor cursor) {
+    HistoryApi.Page page(Journal journal, HistoryApi.Filter filter, int limit, Cursor cursor, ZoneId zone) {
         var hql = new StringBuilder("""
             select a.key.id, a.occurredAt, a.eventType, a.actorUid, a.actorNameSnapshot, a.actorRoleSnapshot,
-                   cast(function('jsonb_extract_path_text', a.afterData, 'columnId') as string), e
+                   cast(function('jsonb_extract_path_text', a.afterData, 'columnId') as string), e, a.beforeData, a.afterData
             from AuditEvent a join JournalEntry e on e.key.organizationId = a.key.organizationId
                 and e.journalId = a.journalId and e.key.id = a.entryId
             where a.key.organizationId = :org and a.journalId = :journal
-                and a.eventType in ('entry_created', 'entry_confirmed')
+                and a.eventType in ('entry_created', 'entry_confirmed', 'entry_corrected')
             """);
         var params = new HashMap<String, Object>();
         params.put("org", journal.getKey().organizationId());
         params.put("journal", journal.getKey().id());
         if (filter.from() != null) {
             hql.append(" and a.occurredAt >= :start");
-            params.put("start", filter.from().atStartOfDay().toInstant(ZoneOffset.UTC));
+            params.put("start", filter.from().atStartOfDay(zone).toInstant());
         }
         if (filter.to() != null) {
             hql.append(" and a.occurredAt < :end");
-            params.put("end", filter.to().plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+            params.put("end", filter.to().plusDays(1).atStartOfDay(zone).toInstant());
         }
         if (filter.actorUid() != null) {
             hql.append(" and a.actorUid = :actor");
@@ -109,7 +110,9 @@ class HistoryStore {
             .collect(Collectors.toMap(EntryApi.Detail::id, Function.identity()));
         var events = rows.stream().map(row -> new HistoryApi.Event(row.id(), row.time(), row.type(),
             row.actor(), row.name(), row.role(), row.column() == null ? null : UUID.fromString(row.column()),
-            details.get(row.entry().getKey().id()))).toList();
+            details.get(row.entry().getKey().id()),
+            "entry_corrected".equals(row.type()) ? row.before() : null,
+            "entry_corrected".equals(row.type()) ? row.after() : null)).toList();
         return new HistoryApi.Page(events, more ? Cursor.encode(events.getLast()) : null);
     }
 }

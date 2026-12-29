@@ -16,6 +16,7 @@ erDiagram
     directory_location {
         bigint organization_id PK,FK
         bigint location_id PK
+        text zone_override
         text name
         text status
         boolean is_removed
@@ -45,6 +46,13 @@ erDiagram
         uuid created_by_uid FK
         bigint version
     }
+    system_template_version {
+        uuid id PK
+        bigint version PK
+        text name
+        text description
+        jsonb columns
+    }
     template_field {
         bigint organization_id PK,FK
         uuid id PK
@@ -52,6 +60,8 @@ erDiagram
         integer position
         text type
         text name
+        text description
+        jsonb options
         boolean required
         text fill_mode
         numeric min_value
@@ -68,6 +78,7 @@ erDiagram
         bigint organization_id PK,FK
         uuid id PK
         uuid template_id FK
+        uuid system_template_id FK
         bigint template_version
         bigint location_id FK
         uuid responsible_uid FK
@@ -86,6 +97,8 @@ erDiagram
         integer position
         text type
         text name
+        text description
+        jsonb options
         boolean required
         text fill_mode
         numeric min_value
@@ -144,6 +157,15 @@ erDiagram
         text role_snapshot
         timestamptz confirmed_at
     }
+    attachment_revision {
+        text storage_key PK
+        bigint organization_id FK
+        uuid journal_id FK
+        uuid entry_id FK
+        uuid field_id FK
+        bytea content
+        timestamptz replaced_at
+    }
     cell_attachment {
         bigint organization_id PK,FK
         uuid journal_id PK,FK
@@ -181,7 +203,9 @@ erDiagram
     template_field ||--o{ template_field_approver : разрешает
     directory_member ||--o{ template_field_approver : выбран
     directory_member ||--o{ template : автор
-    template ||--o{ journal : создаёт
+    template |o--o{ journal : создаёт
+    system_template_version |o--o{ journal : создаёт
+    entry_cell ||--o{ attachment_revision : замены
     directory_location o|--o{ journal : размещает
     directory_member o|--o{ journal : ответственный
     directory_member ||--o{ journal : автор

@@ -61,6 +61,17 @@ class JournalApiTests {
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/activate'].post").exists())
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/complete'].post").exists())
             .andExpect(jsonPath("$.paths['/api/v1/directory/options'].get").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/resume'].post").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{id}/restore'].post").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/templates/system'].get").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/directory/locations/{locationId}/time-zone'].put").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{journalId}/entries/{id}'].patch.requestBody.content['application/json']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{journalId}/entries/{id}'].patch.requestBody.content['multipart/form-data']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{journalId}/entries'].post.requestBody.content['multipart/form-data']").exists())
+            .andExpect(jsonPath("$.paths['/api/v1/journals/{journalId}/history/export.{format}'].get.responses['200'].content['application/pdf']").exists())
+            .andExpect(jsonPath("$.components.schemas.EntryCorrection.properties.reason").exists())
+            .andExpect(jsonPath("$.components.schemas.EntryDetail.properties.version").exists())
+            .andExpect(jsonPath("$.components.schemas.HistoryPage.properties.items").exists())
             .andExpect(jsonPath("$.paths['/api/v1/journals/{id}'].delete.responses['204']").exists());
     }
 

@@ -12,7 +12,7 @@ import ru.clearbarn.logbuilder.access.JournalAccess;
 
 @Repository
 public class JournalDirectory {
-    public record Location(long id, String name, String legalEntityName) {}
+    public record Location(long id, String name, String legalEntityName, String timeZone) {}
     public record Employee(UUID memberUid, String fullName, String role) {}
     public record Options(List<Location> locations, List<Employee> employees) {}
 
@@ -36,11 +36,13 @@ public class JournalDirectory {
         if (ids.isEmpty()) return new Options(List.of(), List.of());
         var params = Map.of("org", access.organizationId(), "locations", ids);
         var locations = sql.query("""
-            select location_id, name, source_payload #>> '{legal_entity,name}' as legal_name
+            select location_id, name, source_payload #>> '{legal_entity,name}' as legal_name,
+                zone_override, source_payload ->> 'time_zone'
             from directory_location where organization_id=:org and location_id in (:locations)
               and status='active' and not is_removed
             order by lower(name), location_id
-            """, params, (row, i) -> new Location(row.getLong(1), row.getString(2), row.getString(3)));
+            """, params, (row, i) -> new Location(row.getLong(1), row.getString(2), row.getString(3),
+                BranchTimeZones.resolve(row.getString(4), row.getString(5)).timeZone()));
         var employees = sql.query("select distinct m.member_uid, m.full_name, m.role " + ELIGIBLE
             + " order by m.full_name, m.member_uid", params,
             (row, i) -> new Employee(row.getObject(1, UUID.class), row.getString(2), row.getString(3)));

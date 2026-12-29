@@ -35,7 +35,7 @@ class EntryFields {
     }
 
     List<EntryCell> build(JournalAccess access, Long primaryLocationId, JournalEntry entry,
-                          List<Column> columns, EntryApi.Create request, Set<String> imageIds) {
+                          List<Column> columns, EntryApi.Create request, Set<String> imageIds, LocalDate branchDate) {
         var ids = columns.stream().map(c -> c.id().toString()).collect(Collectors.toSet());
         var skipped = request.skippedColumns() == null ? List.<String>of() : request.skippedColumns();
         if (!ids.containsAll(request.values().keySet()) || !ids.containsAll(skipped) || !ids.containsAll(imageIds)) {
@@ -45,7 +45,7 @@ class EntryFields {
         if (skips.size() != skipped.size() || skips.stream().anyMatch(request.values()::containsKey)) {
             throw invalid("Передайте прочерк один раз и без значения.");
         }
-        var date = request.clientDate() == null ? null : date(request.clientDate(), "clientDate");
+        if (request.clientDate() != null) date(request.clientDate(), "clientDate"); // Legacy input only.
         var cells = new ArrayList<EntryCell>();
         for (var field : columns) {
             var id = field.id().toString();
@@ -61,7 +61,7 @@ class EntryFields {
                 if ("sequence".equals(field.type())) throw error(field, "Номер нельзя пропустить.");
                 cell.setState("skipped");
             } else {
-                fill(cell, field, request.values().get(id), access, primaryLocationId, entry.getNumber(), date);
+                fill(cell, field, request.values().get(id), access, primaryLocationId, entry.getNumber(), branchDate);
                 if (field.required() && "empty".equals(cell.getState())) {
                     throw error(field, "Заполните обязательное поле или поставьте прочерк.");
                 }
@@ -72,7 +72,7 @@ class EntryFields {
     }
 
     private void fill(EntryCell cell, Column field, JsonNode input, JournalAccess access,
-                      Long primary, long number, LocalDate clientDate) {
+                      Long primary, long number, LocalDate branchDate) {
         boolean empty = input == null || input.isNull();
         cell.setState("filled");
         if ("sequence".equals(field.type()) || !"manual".equals(field.fillMode())) {
@@ -80,10 +80,7 @@ class EntryFields {
             switch (field.fillMode()) {
                 case "manual" -> cell.setNumberValue(BigDecimal.valueOf(number));
                 case "author" -> cell.setMemberUid(access.memberUid());
-                case "current_date" -> {
-                    if (clientDate == null) throw error(field, "Укажите дату браузера в clientDate.");
-                    cell.setDateValue(clientDate);
-                }
+                case "current_date" -> cell.setDateValue(branchDate);
                 case "author_primary_location" -> {
                     if (primary == null || !activeLocation(access, primary)) cell.setState("empty");
                     else cell.setLocationId(primary);
@@ -107,7 +104,13 @@ class EntryFields {
 
     private void manual(EntryCell cell, Column field, JsonNode input, JournalAccess access) {
         switch (field.type()) {
-            case "text" -> {
+            case "select" -> {
+                if (!input.isString() || !field.options().contains(input.stringValue())) {
+                    throw error(field, "Выберите один вариант из списка.");
+                }
+                cell.setTextValue(input.stringValue());
+            }
+            case "text", "comment" -> {
                 if (!input.isString() || input.stringValue().indexOf(0) >= 0) throw error(field, "Ожидается текст.");
                 var text = input.stringValue().strip();
                 if (text.isEmpty()) cell.setState("empty");
@@ -121,7 +124,7 @@ class EntryFields {
                 }
                 cell.setNumberValue(value);
             }
-            case "boolean" -> {
+            case "boolean", "checkbox" -> {
                 if (!input.isBoolean()) throw error(field, "Ожидается true или false.");
                 cell.setBooleanValue(input.booleanValue());
             }

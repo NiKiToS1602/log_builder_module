@@ -1,3 +1,5 @@
+import { branchDate } from './journal-schedule.js'
+
 // Boundary between the browser form model and /api/v1/journals.
 // These projections never invent a server version or upload browser-only entries.
 function integer(value, minimum) {
@@ -19,7 +21,7 @@ function locationId(fields, draft) {
 export function createPayload(template, fields, { draft = false } = {}) {
   return {
     ...settings(fields),
-    templateId: template.id,
+    [template.system ? 'systemTemplateId' : 'templateId']: template.id,
     templateVersion: integer(template.version, 0),
     locationId: locationId(fields, draft),
     ...(draft ? { status: 'draft' } : {}),
@@ -42,6 +44,8 @@ const signerRules = new Map([
 export function formColumn(column) {
   const { id, name, type, required, placeholder, minValue, maxValue, fillMode } = column
   const result = { id, name, type: type === 'next_entry_date' ? 'next-date' : type, required }
+  if (column.description != null) result.description = column.description
+  if (column.options != null) result.options = [...column.options]
   if (placeholder != null) result.placeholder = placeholder
   if (minValue != null) result.min = minValue
   if (maxValue != null) result.max = maxValue
@@ -59,11 +63,12 @@ export function formColumn(column) {
   return result
 }
 
-export function journalCard({ journal, columns, startDate, schedule }) {
+export function journalCard({ journal, columns, startDate, schedule }, zone = 'UTC') {
+  const closed = journal.completedAt ?? journal.archivedAt
   return {
     ...journal, locationId: journal.status === 'draft' && journal.locationId == null
       ? undefined : String(integer(journal.locationId, 1)), employeeId: journal.responsibleUid,
     startDate, schedule, columns: columns.toSorted((a, b) => a.position - b.position).map(formColumn),
-    completedDate: (journal.completedAt ?? journal.archivedAt)?.slice(0, 10),
+    completedDate: closed ? branchDate(new Date(closed), zone) : undefined,
   }
 }

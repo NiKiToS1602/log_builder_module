@@ -65,7 +65,7 @@ class EntryStore {
         var rows = new LinkedHashMap<UUID, EntryApi.Detail>();
         for (var entry : entries) {
             var id = entry.getKey().id();
-            rows.put(id, new EntryApi.Detail(id, entry.getNumber(), journal.getTemplateVersion(),
+            rows.put(id, new EntryApi.Detail(id, entry.getNumber(), journal.getTemplateVersion(), entry.getVersion(),
                 entry.getAuthorUid(), entry.getCreatedAt(), new LinkedHashMap<>(), new ArrayList<>(),
                 new LinkedHashMap<>(), new ArrayList<>()));
         }
@@ -105,9 +105,9 @@ class EntryStore {
         var confirmation = data.confirmation();
         if (!"filled".equals(cell.getState())) return null;
         return switch (cell.getFieldType()) {
-            case "text" -> cell.getTextValue();
+            case "text", "comment", "select" -> cell.getTextValue();
             case "number", "sequence" -> cell.getNumberValue();
-            case "boolean" -> cell.getBooleanValue();
+            case "boolean", "checkbox" -> cell.getBooleanValue();
             case "date", "next_entry_date" -> cell.getDateValue();
             case "employee" -> cell.getMemberUid();
             case "location" -> cell.getLocationId();

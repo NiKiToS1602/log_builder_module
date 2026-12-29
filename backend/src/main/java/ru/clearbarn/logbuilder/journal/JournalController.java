@@ -82,6 +82,22 @@ class JournalController {
         return journals.complete(access, id, request.version());
     }
 
+    @PostMapping("/{id}/resume")
+    JournalApi.Detail resume(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID id, @RequestBody JournalApi.Transition request
+    ) {
+        return journals.reopen(access, id, request.version(), "completed");
+    }
+
+    @PostMapping("/{id}/restore")
+    JournalApi.Detail restore(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID id, @RequestBody JournalApi.Transition request
+    ) {
+        return journals.reopen(access, id, request.version(), "archived");
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(

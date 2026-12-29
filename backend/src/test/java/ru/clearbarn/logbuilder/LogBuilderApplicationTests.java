@@ -102,7 +102,25 @@ class LogBuilderApplicationTests {
             insert into schedule_upgrade_test.directory_sync_checkpoint(organization_id, resource, subscription, delta_cursor)
             values (42, 'members', '{}', 'cursor-before-v10')
             """);
+        config.target("14").load().migrate();
+        var entry = java.util.UUID.randomUUID();
+        transactions.executeWithoutResult(tx -> {
+            sql.execute("set local search_path to schedule_upgrade_test, public");
+            sql.update("""
+                insert into journal_entry(organization_id,id,journal_id,author_uid,idempotency_key,request_hash)
+                values (42,?,?,?,'keep-key',repeat('a',64))
+                """, entry, journal, member);
+            sql.update("""
+                insert into entry_cell(organization_id,journal_id,entry_id,field_id,field_type,state,text_value)
+                select 42, journal_id, ?, id, type, 'filled', 'Legacy' from journal_field where journal_id=?
+                """, entry, journal);
+        });
         config.target("latest").load().migrate();
+        assertEquals("1:keep-key:Legacy", sql.queryForObject("""
+            select concat_ws(':', e.number,e.idempotency_key,c.text_value) from schedule_upgrade_test.journal_entry e
+            join schedule_upgrade_test.entry_cell c on c.organization_id=e.organization_id and c.entry_id=e.id
+            where e.id=?
+            """, String.class, entry));
         assertEquals("cursor-before-v10", sql.queryForObject("""
             select delta_cursor from schedule_upgrade_test.directory_sync_checkpoint where organization_id=42
             """, String.class));

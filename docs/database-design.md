@@ -71,13 +71,14 @@ primary_location_id связан составным FK с directory_location. С
 | template | organization_id, id, name text, description text NULL, status text, created_by_uid, created_at, updated_at, version | status — active или archived. FK автора на directory_member. |
 | template_field | organization_id, id, template_id, position integer, type text, name text, required boolean, placeholder text NULL, fill_mode text, min_value numeric NULL, max_value numeric NULL, confirmation_rule text NULL, confirmation_timing text NULL | FK шаблона. UNIQUE (organization_id, template_id, position), position >= 0. |
 | template_field_approver | organization_id, field_id, member_uid | PK по всем полям. FK на template_field и directory_member. |
-| journal | organization_id, id, template_id, template_version bigint, name text, location_id NULL, responsible_uid NULL, status text, next_entry_number bigint DEFAULT 1, created_by_uid, created_at, updated_at, completed_at NULL, archived_at NULL, deleted_at NULL, version | Без филиала или с отметкой удаления возможен только черновик. FK шаблона, филиала, ответственного и автора. Счётчик > 0. Завершение и архивация имеют временные метки. |
+| system_template_version | id UUID, version bigint, name, description, columns JSONB | Общая неизменяемая библиотека. PK (id, version). |
+| journal | organization_id, id, template_id NULL, system_template_id NULL, template_version bigint, name text, location_id NULL, responsible_uid NULL, status text, next_entry_number bigint DEFAULT 1, created_by_uid, created_at, updated_at, completed_at NULL, archived_at NULL, deleted_at NULL, version | Без филиала или с отметкой удаления возможен только черновик. FK шаблона, филиала, ответственного и автора. Счётчик > 0. Завершение и архивация имеют временные метки. |
 | journal_field | organization_id, id, journal_id, source_field_id UUID, position, type, name, required, placeholder, fill_mode, min_value, max_value, confirmation_rule, confirmation_timing | Полная копия определения поля. UNIQUE (organization_id, journal_id, position) и (organization_id, journal_id, id, type). source_field_id хранит происхождение без FK на изменяемое поле шаблона. |
 | journal_field_approver | organization_id, field_id, member_uid | Снимок списка допустимых сотрудников. PK по всем полям. FK на journal_field и directory_member. |
 
 Поля с одинаковыми названиями разрешены, данные связываются по ID. Правки порядка выполняются с DEFERRABLE UNIQUE для position. Для снимка журнала вставка полей завершается вместе с созданием журнала.
 
-Допустимые type — sequence, text, number, date, next_entry_date, employee, location, image, confirmation, boolean. boolean поддерживает старые данные. Для sequence имя равно «№», значение назначается сервером.
+Допустимые type — sequence, text, number, date, next_entry_date, employee, location, image, confirmation, comment, select, checkbox, boolean. boolean поддерживает старые данные. Для sequence имя равно «№», значение назначается сервером.
 
 fill_mode принимает manual, current_date, author, author_primary_location. current_date допустим для date, author для employee, author_primary_location для location. Остальные типы используют manual. placeholder применяется к text и number. Границы допустимы для number, min_value <= max_value при наличии обеих границ. Значения numeric для границ должны быть конечными.
 
@@ -129,6 +130,8 @@ CHECK проверяет соответствие field_type и заполнен
 | `template_created`, `template_updated`, `template_archived` | Название, описание, статус, версия, упорядоченная схема и списки подписантов. При изменении и архивации сохраняются предыдущий и новый снимки. |
 | Изменение журнала или черновика | Название, версия, статус, филиал, ответственный, расписание и даты переходов. |
 | `entry_created` | Номер, версия схемы, автор, время, нормализованные значения и состояния ячеек, прочерки, ID столбцов с изображениями. Для файла сохраняются имя, тип и размер. |
+| journal_restored, journal_resumed | Снимки состояния журнала до и после перехода в active. |
+| entry_corrected | Версии, значения и состояния до и после, причина в after_data. |
 | `entry_confirmed` | Одна подпись в одной ячейке. В `after_data` хранятся `columnId`, `timing`, `state=filled`, `confirmerUid` и `confirmedAt`. При `deferred` в `before_data` записано состояние `pending`, при `on_entry` предыдущего состояния нет. |
 
 Триггер запрещает UPDATE, DELETE и TRUNCATE для `audit_event`. Сервер не копирует в аудит
@@ -146,7 +149,14 @@ CHECK проверяет соответствие field_type и заполнен
 его для текущего подписанта. Если ячейка совпадает, сервер только читает запись. Другая ячейка
 даёт 409. Подпись при создании строки использует общий механизм повтора POST записи.
 
-После архивации триггеры запрещают изменения журнала, его расписания, записей, ячеек, файлов и подписей.
+Архив закрыт для изменений. Исключение составляет переход archived → active с увеличением версии
+и сбросом дат закрытия. Возобновление из completed проходит ту же проверку имени и прав.
+Исправление и подпись берут блокировку журнала в одном порядке. Первая подпись закрывает запись
+для исправлений. Заменённые вложения сохраняются в attachment_revision со ссылкой на ячейку.
+
+В journal заполнен ровно один из template_id и system_template_id. У системного шаблона ссылка
+включает версию. Оба источника копируют описание поля и упорядоченные варианты options в journal_field.
+Локальная настройка directory_location.zone_override не перезаписывается синхронизацией каталога.
 Архивный шаблон и его поля со списками подписантов защищены от изменений. По нему нельзя создать новый
 журнал. Ранее созданные активные журналы продолжают работать по собственным снимкам схемы.
 
@@ -196,6 +206,11 @@ CHECK проверяет соответствие field_type и заполнен
 | V12__attachment_content.sql | Содержимое вложения и проверка его длины. |
 | V13__protect_archived_data.sql | Защита архивных журналов, шаблонов и их полей, расписаний и метаданных записей. |
 | V14__confirmation_idempotency.sql | Необязательный ключ повтора подписи и частичный уникальный индекс. |
+| V15__reopen_journals.sql | Допустимые переходы из архива и завершённого состояния. |
+| V16__protect_signed_entries.sql | Защита подписанных записей и сохранение версий файлов. |
+| V17__additional_field_types.sql | Комментарий, список, чекбокс, описание и варианты. |
+| V18__location_time_zone.sql | Локальная настройка часового пояса филиала. |
+| V19__system_template_versions.sql | Системные версии и независимые снимки. |
 
 Все V1–V6 создаются в задании № 24 в backend/src/main/resources/db/migration. Схема создаётся Flyway, для Hibernate задаётся ddl-auto=validate. Применённые миграции сохраняют содержимое, изменения оформляются следующей версией. Данные демонстрации отделяются от рабочих миграций.
 

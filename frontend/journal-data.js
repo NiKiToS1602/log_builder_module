@@ -1,5 +1,5 @@
 import { journalDirectory } from './data.js'
-import { isJournalDate, localDate, normalizeJournalSchedule } from './journal-schedule.js'
+import { branchDate, isJournalDate, normalizeJournalSchedule } from './journal-schedule.js'
 
 const journalKey = 'clearbarn.control-logs.journals'
 const templateKey = 'clearbarn.control-logs.templates'
@@ -253,6 +253,11 @@ export function isOutsideNumberRange(column, value) {
   return Number.isFinite(number) && (number < column.min || number > column.max)
 }
 
+function journalToday(journal) {
+  const branch = journalDirectory().locations.find(item => String(item.id) === String(journal.locationId))
+  return branchDate(new Date(), branch?.time_zone)
+}
+
 export function addJournalEntry(id, values, authorUid, skippedColumns = []) {
   const { employees } = journalDirectory()
   const author = employees.find(({ member_uid }) => member_uid === authorUid)
@@ -273,7 +278,7 @@ export function addJournalEntry(id, values, authorUid, skippedColumns = []) {
       }
       let value = values[key] ?? null
       if (type === 'sequence') value = journal.entries.length + 1
-      if (type === 'date' && mode === 'auto') value = localDate(new Date())
+      if (type === 'date' && mode === 'auto') value = journalToday(journal)
       if (type === 'employee' && mode === 'auto') value = author?.member_uid ?? null
       if (type === 'location' && mode === 'auto') value = author?.primary_location?.id ?? null
       if (type === 'confirmation') {
@@ -314,6 +319,6 @@ export function completeJournal(id) {
       throw new Error('Подтвердите все записи перед завершением журнала.')
     }
     journal.status = 'archived'
-    journal.completedDate = localDate(new Date())
+    journal.completedDate = journalToday(journal)
   })
 }

@@ -24,6 +24,8 @@ public class Journal {
 
     private UUID templateId;
 
+    private UUID systemTemplateId;
+
     private Long templateVersion;
 
     private String name;

@@ -1,6 +1,8 @@
 package ru.clearbarn.logbuilder.journal;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Encoding;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.net.URI;
@@ -11,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -31,7 +34,10 @@ import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
 class EntryController {
     private final EntryService entries;
 
-    EntryController(EntryService entries) {
+    private final EntryCorrections corrections;
+
+    EntryController(EntryService entries, EntryCorrections corrections) {
+        this.corrections = corrections;
         this.entries = entries;
     }
 
@@ -41,12 +47,18 @@ class EntryController {
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
         @PathVariable UUID journalId, @RequestHeader("Idempotency-Key") String key,
         @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
-            content = @Content(schema = @Schema(implementation = EntryApi.Create.class)))
+            description = "JSON или часть entry и изображения с именами по UUID столбцов",
+            content = {
+                @Content(mediaType = "application/json", schema = @Schema(implementation = EntryApi.Create.class)),
+                @Content(mediaType = "multipart/form-data", schema = @Schema(implementation = EntryApi.CreateForm.class),
+                    encoding = @Encoding(name = "entry", contentType = "application/json"))
+            })
         @RequestBody byte[] body
     ) {
         return created(journalId, entries.create(access, journalId, key, EntryRequest.parse(body), Map.of()));
     }
 
+    @Hidden
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     ResponseEntity<EntryApi.Detail> createWithImages(
@@ -61,6 +73,33 @@ class EntryController {
     private ResponseEntity<EntryApi.Detail> created(UUID journalId, EntryApi.Detail result) {
         return ResponseEntity.created(URI.create("/api/v1/journals/" + journalId + "/entries/" + result.id()))
             .body(result);
+    }
+
+    @PatchMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    EntryApi.Detail correct(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id,
+        @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
+            description = "JSON или часть entry и изображения с именами по UUID столбцов",
+            content = {
+                @Content(mediaType = "application/json", schema = @Schema(implementation = EntryApi.Correction.class)),
+                @Content(mediaType = "multipart/form-data", schema = @Schema(implementation = EntryApi.CorrectionForm.class),
+                    encoding = @Encoding(name = "entry", contentType = "application/json"))
+            })
+        @RequestBody byte[] body
+    ) {
+        return corrections.correct(access, journalId, id, EntryRequest.correction(body), Map.of());
+    }
+
+    @Hidden
+    @PatchMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    EntryApi.Detail correctWithImages(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id, @RequestPart("entry") byte[] body,
+        MultipartHttpServletRequest request
+    ) {
+        return corrections.correct(access, journalId, id, EntryRequest.correction(body),
+            entries.readImages(access, journalId, request.getMultiFileMap()));
     }
 
     @PostMapping("/{id}/cells/{columnId}/confirm")

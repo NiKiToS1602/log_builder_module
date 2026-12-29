@@ -1,6 +1,7 @@
 package ru.clearbarn.logbuilder.acceptance;
 
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import java.io.ByteArrayInputStream;
 import java.net.CookieManager;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -11,6 +12,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import javax.net.ssl.SSLContext;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
@@ -26,6 +30,7 @@ class ServerAcceptanceIT {
     private static final Logger LOG = LoggerFactory.getLogger(ServerAcceptanceIT.class);
     private static final String TEMPLATES = "/api/v1/templates";
     private static final String JOURNALS = "/api/v1/journals";
+    private static final User OWNER = new User(42, UUID.randomUUID(), "owner", "Мария Романова");
     private static final User MANAGER = new User(42, UUID.randomUUID(), "manager", "Ирина Смирнова");
     private static final User EMPLOYEE = new User(42, UUID.randomUUID(), "employee", "Иван Орлов");
     private static final User OUTSIDER = new User(43, UUID.randomUUID(), "manager", "Анна Белова");
@@ -80,6 +85,118 @@ class ServerAcceptanceIT {
         }
     }
 
+
+    @Test
+    void pilotLifecycleAndOptionalBackupRoundTrip() throws Exception {
+        var store = work.resolve("pilot.p12");
+        var tls = AcceptanceServer.createTls(store);
+        try (var provider = new TestIdentityProvider(tls); var source = EmbeddedPostgres.start()) {
+            Pilot expected;
+            var sql = new JdbcTemplate(source.getPostgresDatabase());
+            try (var app = new AcceptanceServer(store, tls, source, provider)) {
+                seedDirectory(sql, provider.issuer);
+                try (var manager = new Session(app, tls, provider, MANAGER);
+                     var employee = new Session(app, tls, provider, EMPLOYEE);
+                     var owner = new Session(app, tls, provider, OWNER);
+                     var outsider = new Session(app, tls, provider, OUTSIDER)) {
+                    expected = pilot(manager, employee, owner, outsider);
+                }
+            }
+            String bin = System.getenv("PG_BIN");
+            if (bin == null || bin.isBlank()) {
+                LOG.info("Set PG_BIN to run the PostgreSQL dump and restore check");
+                return;
+            }
+            try (var target = EmbeddedPostgres.start()) {
+                PostgresBackup.verify(Path.of(bin), work, source, target);
+                try (var app = new AcceptanceServer(store, tls, target, provider);
+                     var employee = new Session(app, tls, provider, EMPLOYEE)) {
+                    String path = expected.path();
+                    assertEquals(expected.journal(), employee.get(path, 200));
+                    assertEquals(expected.entry(), employee.get(path + "/entries", 200).at("/items/0"));
+                    assertEquals(expected.events(), employee.get(path + "/history", 200));
+                    verifyExports(employee, path);
+                    LOG.info("Restored pilot journal, signatures, history and both exports verified");
+                }
+            }
+        }
+    }
+
+    private record Pilot(String path, JsonNode journal, JsonNode entry, JsonNode events) {}
+
+    private Pilot pilot(Session manager, Session employee, Session owner, Session outsider) throws Exception {
+        String zone = "/api/v1/directory/locations/101/time-zone";
+        String setting = "{\"timeZone\":\"Asia/Yekaterinburg\"}";
+        manager.change("PUT", zone, setting, 403);
+        owner.change("PUT", zone, setting, 200);
+        assertEquals("Asia/Yekaterinburg", employee.get(zone, 200).get("timeZone").asString());
+        var edition = manager.get(TEMPLATES + "/system", 200).get(0);
+        var demo = owner.post(JOURNALS, """
+            {"name":"Наблюдения","systemTemplateId":"%s","templateVersion":%d,"locationId":101}
+            """.formatted(edition.get("id").asString(), edition.get("version").asLong()), 201);
+        assertEquals(edition.get("columns").size(), demo.get("columns").size());
+        var template = manager.post(TEMPLATES, """
+            {"name":"Осмотр","columns":[
+              {"type":"comment","name":"Замечания","required":true},
+              {"type":"select","name":"Категория","required":true,"options":["А","Б"]},
+              {"type":"checkbox","name":"Повторный","required":false},
+              {"type":"confirmation","name":"Проверил","required":true,
+               "confirmationRule":"manager","confirmationTiming":"deferred"}]}
+            """, 201);
+        String templateId = template.at("/template/id").asString();
+        var card = manager.post(JOURNALS, """
+            {"name":"Пилот","templateId":"%s","templateVersion":%d,"locationId":101}
+            """.formatted(templateId, template.at("/template/version").asLong()), 201);
+        manager.archive(TEMPLATES + "/" + templateId, template.at("/template/version").asLong(), 204);
+        String path = JOURNALS + "/" + card.at("/journal/id").asString();
+        String text = card.at("/columns/0/id").asString();
+        String body = """
+            {"schemaVersion":%d,"values":{"%s":"Первое","%s":"Б","%s":false}}
+            """.formatted(card.at("/journal/templateVersion").asLong(), text, card.at("/columns/1/id").asString(),
+                card.at("/columns/2/id").asString());
+        var row = employee.post(path + "/entries", body, 201, "pilot");
+        String url = path + "/entries/" + row.get("id").asString();
+        String correction = """
+            {"version":0,"reason":"Уточнение","values":{"%s":"Повторное"}}
+            """.formatted(text);
+        owner.change("PATCH", url, correction, 403);
+        employee.change("PATCH", url, correction, 403);
+        manager.change("PATCH", url, correction, 200);
+        manager.change("PATCH", url, correction, 409);
+        var signed = manager.post(url + "/cells/" + card.at("/columns/3/id").asString() + "/confirm", null, 200);
+        assertEquals("Повторное", signed.get("values").get(text).asString());
+        assertEquals(signed, employee.post(path + "/entries", body, 201, "pilot"));
+        manager.post(path + "/complete", "{\"version\":0}", 200);
+        manager.post(path + "/resume", "{\"version\":1}", 200);
+        manager.archive(path, 2, 204);
+        var restored = manager.post(path + "/restore", "{\"version\":3}", 200);
+        assertEquals(card.get("columns"), restored.get("columns"));
+        assertEquals("active", restored.at("/journal/status").asString());
+        outsider.get(path + "/history", 404);
+        var events = employee.get(path + "/history", 200);
+        assertEquals(3, events.get("items").size());
+        assertEquals("Первое", employee.get(path + "/history?eventType=entry_corrected", 200)
+            .at("/items/0/before/values/" + text).asString());
+        verifyExports(employee, path);
+        return new Pilot(path, restored, signed, events);
+    }
+
+    private void verifyExports(Session session, String path) throws Exception {
+        String export = path + "/history/export.";
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(session.download(export + "xlsx")))) {
+            var sheet = book.getSheetAt(0);
+            assertEquals(4, sheet.getLastRowNum());
+            for (int i = 2; i <= 4; i++) {
+                assertEquals("Повторное", sheet.getRow(i).getCell(5).getStringCellValue());
+            }
+        }
+        try (var pdf = Loader.loadPDF(session.download(export + "pdf?eventType=entry_created"))) {
+            var text = new PDFTextStripper().getText(pdf);
+            assertTrue(text.contains("Повторное"));
+            assertFalse(text.contains("Первое"));
+        }
+    }
+
     private EmbeddedPostgres startDatabase() throws Exception {
         return EmbeddedPostgres.builder().setDataDirectory(work.resolve("postgres")).setCleanDataDirectory(false).start();
     }
@@ -89,7 +206,7 @@ class ServerAcceptanceIT {
             sql.update("insert into organization(id, issuer) values (?,?)", org, issuer);
             sql.update("insert into directory_location(organization_id,location_id,status) values (?,101,'active')", org);
         }
-        for (var user : List.of(MANAGER, EMPLOYEE, OUTSIDER)) {
+        for (var user : List.of(MANAGER, EMPLOYEE, OUTSIDER, OWNER)) {
             sql.update("""
                 insert into directory_member(organization_id,member_uid,status,role,full_name,primary_location_id)
                 values (?,?,'active',?,?,101)
@@ -219,6 +336,18 @@ class ServerAcceptanceIT {
             if (body != null) request.header("Content-Type", "application/json");
             return send(request.POST(body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body)), status);
+        }
+
+        JsonNode change(String method, String path, String body, int status) throws Exception {
+            return send(HttpRequest.newBuilder(base.resolve(path)).header("X-CSRF-Token", csrf)
+                .header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body)), status);
+        }
+
+        byte[] download(String path) throws Exception {
+            var response = client.send(HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(30)).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            return response.body();
         }
 
         void archive(String path, long version, int status) throws Exception {

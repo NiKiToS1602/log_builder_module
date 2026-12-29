@@ -19,6 +19,15 @@ export function formatJournalDate(date) {
   return date.split('-').reverse().join('.')
 }
 
+export function branchDate(instant, timeZone = 'UTC') {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant)
+  } catch (error) {
+    if (error instanceof RangeError && timeZone !== 'UTC') return branchDate(instant)
+    throw error
+  }
+}
+
 export function localDate(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((part) => String(part).padStart(2, '0')).join('-')
@@ -53,6 +62,9 @@ export function isScheduledJournalDay({ schedule, startDate, status }, date) {
       const weekday = (day.getUTCDay() + 6) % 7 + 1
       return week % schedule.interval === 0 && schedule.weekdays.includes(weekday)
     }
+    case 'yearly':
+      return (day.getUTCFullYear() - start.getUTCFullYear()) % schedule.interval === 0 &&
+        day.getUTCMonth() === start.getUTCMonth() && schedule.monthDays.includes(day.getUTCDate())
     case 'monthly': {
       const month = (day.getUTCFullYear() - start.getUTCFullYear()) * 12 + day.getUTCMonth() - start.getUTCMonth()
       if (month % schedule.interval !== 0) return false

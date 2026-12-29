@@ -1,6 +1,9 @@
 package ru.clearbarn.logbuilder.journal;
 
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import java.io.IOException;
 import java.util.UUID;
 import org.springdoc.core.annotations.ParameterObject;
@@ -37,10 +40,16 @@ class HistoryController {
         return history.list(access, journalId, filter, limit, cursor);
     }
 
+    @ApiResponse(responseCode = "200", description = "По одной строке на событие выбранного периода", content = {
+        @Content(mediaType = "application/pdf", schema = @Schema(type = "string", format = "binary")),
+        @Content(mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            schema = @Schema(type = "string", format = "binary"))
+    })
     @GetMapping("/export.{format:xlsx|pdf}")
     ResponseEntity<byte[]> export(
         @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
-        @PathVariable UUID journalId, @ParameterObject HistoryApi.Filter filter, @PathVariable String format
+        @PathVariable UUID journalId, @ParameterObject HistoryApi.Filter filter,
+        @Parameter(schema = @Schema(allowableValues = {"xlsx", "pdf"})) @PathVariable String format
     ) throws IOException {
         var type = "pdf".equals(format) ? MediaType.APPLICATION_PDF :
             MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
