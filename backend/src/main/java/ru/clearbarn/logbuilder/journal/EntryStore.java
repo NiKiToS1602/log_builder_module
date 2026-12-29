@@ -105,9 +105,9 @@ class EntryStore {
         var confirmation = data.confirmation();
         if (!"filled".equals(cell.getState())) return null;
         return switch (cell.getFieldType()) {
-            case "text" -> cell.getTextValue();
+            case "text", "comment", "select" -> cell.getTextValue();
             case "number", "sequence" -> cell.getNumberValue();
-            case "boolean" -> cell.getBooleanValue();
+            case "boolean", "checkbox" -> cell.getBooleanValue();
             case "date", "next_entry_date" -> cell.getDateValue();
             case "employee" -> cell.getMemberUid();
             case "location" -> cell.getLocationId();

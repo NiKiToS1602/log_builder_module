@@ -107,7 +107,13 @@ class EntryFields {
 
     private void manual(EntryCell cell, Column field, JsonNode input, JournalAccess access) {
         switch (field.type()) {
-            case "text" -> {
+            case "select" -> {
+                if (!input.isString() || !field.options().contains(input.stringValue())) {
+                    throw error(field, "Выберите один вариант из списка.");
+                }
+                cell.setTextValue(input.stringValue());
+            }
+            case "text", "comment" -> {
                 if (!input.isString() || input.stringValue().indexOf(0) >= 0) throw error(field, "Ожидается текст.");
                 var text = input.stringValue().strip();
                 if (text.isEmpty()) cell.setState("empty");
@@ -121,7 +127,7 @@ class EntryFields {
                 }
                 cell.setNumberValue(value);
             }
-            case "boolean" -> {
+            case "boolean", "checkbox" -> {
                 if (!input.isBoolean()) throw error(field, "Ожидается true или false.");
                 cell.setBooleanValue(input.booleanValue());
             }

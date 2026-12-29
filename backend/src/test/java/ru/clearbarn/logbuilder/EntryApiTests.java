@@ -1016,4 +1016,55 @@ class EntryApiTests {
             .andExpect(status().isNoContent());
         correction(id, colleague, fixText()).andExpect(status().isConflict());
     }
+
+    @Test
+    void additionalTypesRoundTripThroughSnapshotHistoryAndExports() throws Exception {
+        var definition = """
+            {"name":"Проверка","columns":[
+                {"type":"comment","name":"Заметка","description":"Две строки","required":true},
+                {"type":"select","name":"Осмотр","options":["Да","Нет"],"required":true},
+                {"type":"checkbox","name":"Готово","required":false}]}
+            """;
+        for (String invalid : List.of("[]", "[\"Да\",\" Да \"]", "[\" \"]", "[null]", "[42]")) {
+            mvc.perform(post("/api/v1/templates").requestAttr(REQUEST_ATTRIBUTE,colleague)
+                .contentType("application/json").content(definition.replace("[\"Да\",\"Нет\"]",invalid)))
+                .andExpect(status().is4xxClientError());
+        }
+        var template = read(mvc.perform(post("/api/v1/templates").requestAttr(REQUEST_ATTRIBUTE,colleague)
+            .contentType("application/json").content(definition)).andExpect(status().isCreated()));
+        var card = read(mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE,colleague)
+            .contentType("application/json").content("""
+            {"name":"Новые поля","templateId":"%s","templateVersion":0,"locationId":1}
+            """.formatted(template.at("/template/id").asString()))).andExpect(status().isCreated()));
+        assertEquals("Две строки",card.at("/columns/0/description").asString());
+        assertEquals(template.at("/columns/1/options"),card.at("/columns/1/options"));
+        var path = "/api/v1/journals/" + card.at("/journal/id").asString();
+        var note = card.at("/columns/0/id").asString();
+        var choice = card.at("/columns/1/id").asString();
+        var flag = card.at("/columns/2/id").asString();
+        var request = """
+            {"schemaVersion":0,"values":{"%s":"Первая\\nВторая","%s":"Да","%s":false}}
+            """.formatted(note, choice, flag);
+        mvc.perform(post(path + "/entries").requestAttr(REQUEST_ATTRIBUTE, access).header("Idempotency-Key","bad")
+            .contentType("application/json").content(request.replace("Да","Иное"))).andExpect(status().is(422));
+        var entry = read(mvc.perform(post(path + "/entries").requestAttr(REQUEST_ATTRIBUTE, access)
+            .header("Idempotency-Key","fields").contentType("application/json").content(request))
+            .andExpect(status().isCreated()));
+        assertEquals("Первая\nВторая",entry.get("values").get(note).asString());
+        assertFalse(entry.get("values").get(flag).booleanValue());
+        assertEquals(entry, read(mvc.perform(get(path + "/history").requestAttr(REQUEST_ATTRIBUTE, access)))
+            .at("/items/0/entry"));
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(mvc.perform(get(path + "/history/export.xlsx")
+                .requestAttr(REQUEST_ATTRIBUTE,access)).andReturn().getResponse().getContentAsByteArray()))) {
+            var row = book.getSheetAt(0).getRow(2);
+            assertEquals("Первая\nВторая",row.getCell(5).getStringCellValue());
+            assertEquals("Да",row.getCell(6).getStringCellValue());
+            assertEquals("Нет",row.getCell(7).getStringCellValue());
+        }
+        try (var pdf = Loader.loadPDF(mvc.perform(get(path + "/history/export.pdf").requestAttr(REQUEST_ATTRIBUTE,access))
+                .andReturn().getResponse().getContentAsByteArray())) {
+            var text = new PDFTextStripper().getText(pdf);
+            for (var value : List.of("Первая","Вторая","Да","Нет")) assertTrue(text.contains(value));
+        }
+    }
 }

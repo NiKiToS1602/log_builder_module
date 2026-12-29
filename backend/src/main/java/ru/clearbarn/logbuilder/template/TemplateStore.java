@@ -76,7 +76,7 @@ class TemplateStore {
         return fields.stream().map(f -> new TemplateColumn(
             f.getKey().id(), f.getPosition(), f.getName(), f.getType(), f.getRequired(), f.getPlaceholder(),
             f.getFillMode(), f.getMinValue(), f.getMaxValue(), f.getConfirmationRule(), f.getConfirmationTiming(),
-            approvers.getOrDefault(f.getKey().id(), List.of())
+            approvers.getOrDefault(f.getKey().id(), List.of()), f.getDescription(), f.getOptions()
         )).toList();
     }
 
@@ -103,6 +103,8 @@ class TemplateStore {
             field.setType(column.type());
             field.setRequired(column.required());
             field.setPlaceholder(column.placeholder());
+            field.setDescription(column.description());
+            field.setOptions(column.options());
             field.setFillMode(column.fillMode());
             field.setMinValue(column.minValue());
             field.setMaxValue(column.maxValue());

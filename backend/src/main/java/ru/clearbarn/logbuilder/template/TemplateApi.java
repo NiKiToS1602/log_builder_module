@@ -36,7 +36,7 @@ public final class TemplateApi {
     public record TemplateColumn(
         UUID id, Integer position, String name, String type, Boolean required, String placeholder,
         String fillMode, BigDecimal minValue, BigDecimal maxValue, String confirmationRule,
-        String confirmationTiming, List<UUID> approverUids
+        String confirmationTiming, List<UUID> approverUids, String description, List<String> options
     ) {
     }
 }

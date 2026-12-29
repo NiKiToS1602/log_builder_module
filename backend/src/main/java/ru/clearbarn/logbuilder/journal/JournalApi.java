@@ -50,14 +50,14 @@ public final class JournalApi {
     public record Column(
         UUID id, UUID sourceFieldId, int position, String name, String type, boolean required, String placeholder,
         String fillMode, BigDecimal minValue, BigDecimal maxValue, String confirmationRule,
-        String confirmationTiming, List<UUID> approverUids
+        String confirmationTiming, List<UUID> approverUids, String description, List<String> options
     ) {
         static Column from(JournalField field, List<UUID> approvers) {
             return new Column(
                 field.getKey().id(), field.getSourceFieldId(), field.getPosition(), field.getName(),
                 field.getType(), field.getRequired(), field.getPlaceholder(), field.getFillMode(),
                 field.getMinValue(), field.getMaxValue(), field.getConfirmationRule(), field.getConfirmationTiming(),
-                List.copyOf(approvers)
+                List.copyOf(approvers), field.getDescription(), field.getOptions()
             );
         }
     }

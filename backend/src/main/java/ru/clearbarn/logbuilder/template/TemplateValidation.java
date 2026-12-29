@@ -16,7 +16,8 @@ import ru.clearbarn.logbuilder.template.TemplateApi.TemplateColumn;
 
 final class TemplateValidation {
     private static final Set<String> TYPES = Set.of(
-        "sequence", "text", "number", "date", "next_entry_date", "employee", "location", "image", "confirmation", "boolean"
+        "sequence", "text", "number", "date", "next_entry_date", "employee", "location", "image", "confirmation", "boolean",
+        "comment", "select", "checkbox"
     );
     private static final Map<String, String> AUTO_MODES = Map.of(
         "date", "current_date", "employee", "author", "location", "author_primary_location"
@@ -81,10 +82,26 @@ final class TemplateValidation {
             result.add(new TemplateColumn(
                 column.id() == null ? UUID.randomUUID() : column.id(), position, title, type, column.required(),
                 validateText(column.placeholder()), mode, column.minValue(), column.maxValue(),
-                column.confirmationRule(), column.confirmationTiming(), approvers
+                column.confirmationRule(), column.confirmationTiming(), approvers,
+                validateText(column.description()), options(column)
             ));
         }
         return List.copyOf(result);
+    }
+
+    private static List<String> options(TemplateColumn column) {
+        if (!"select".equals(column.type())) {
+            if (column.options() != null) throw invalid("Варианты доступны только для списка.");
+            return null;
+        }
+        if (column.options() == null || column.options().isEmpty()) throw invalid("Добавьте варианты выбора.");
+        var choices = new java.util.LinkedHashSet<String>();
+        for (String item : column.options()) {
+            if (item == null || item.isBlank() || !choices.add(validateText(item).strip())) {
+                throw invalid("Варианты должны быть непустыми и уникальными.");
+            }
+        }
+        return List.copyOf(choices);
     }
 
     private static void validateRange(TemplateColumn column) {
