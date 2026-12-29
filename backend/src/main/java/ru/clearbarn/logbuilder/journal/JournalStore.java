@@ -62,11 +62,27 @@ class JournalStore {
         throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Журнал недоступен.");
     }
 
-    boolean nameTaken(Journal journal, String name) {
+    boolean activeNameTaken(Journal journal) {
+        var key = journal.getKey();
+        lockName(journal, journal.getName().strip());
+        return (Boolean) entities.createNativeQuery("""
+            select exists(select from journal where organization_id=:org and location_id=:location
+                and id<>:id and status='active' and deleted_at is null and lower(btrim(name))=lower(:name))
+            """, Boolean.class)
+            .setParameter("org", key.organizationId()).setParameter("location", journal.getLocationId())
+            .setParameter("id", key.id()).setParameter("name", journal.getName().strip()).getSingleResult();
+    }
+
+    private void lockName(Journal journal, String name) {
         // Serialize competing creates, renames and activations without invalidating legacy duplicate names.
         var key = journal.getKey();
         entities.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(lower(:name), :org))")
             .setParameter("org", key.organizationId()).setParameter("name", name).getSingleResult();
+    }
+
+    boolean nameTaken(Journal journal, String name) {
+        var key = journal.getKey();
+        lockName(journal, name);
         return (Boolean) entities.createNativeQuery("""
             select exists(select from journal where organization_id=:org and id<>:id
                 and status in ('draft','active') and deleted_at is null and lower(btrim(name))=lower(:name))

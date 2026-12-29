@@ -892,4 +892,56 @@ class EntryApiTests {
         send("date", body("", "text", "now", "today").replace("\"clientDate\":\"2028-02-29\",", ""))
             .andExpect(status().isCreated());
     }
+
+    private ResultActions reopen(String action, int version, JournalAccess actor) throws Exception {
+        return mvc.perform(post("/api/v1/journals/" + journal + "/" + action).requestAttr(REQUEST_ATTRIBUTE, actor)
+            .contentType("application/json").content("{\"version\":" + version + "}"));
+    }
+
+    @Test
+    void reopensClosedJournalsWithoutReplacingDataOrRepeatingAudit() throws Exception {
+        var row = read(send("initial", body("\"now\":true", "text", "later")));
+        var path = "/api/v1/journals/" + journal;
+        var schema = read(mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, colleague))).get("columns");
+        complete().andExpect(status().isOk());
+        reopen("resume", 1, access).andExpect(status().isForbidden());
+        reopen("resume", 1, new JournalAccess(org, other, JournalAccess.Role.OWNER, Set.of(2L)))
+            .andExpect(status().isNotFound());
+        reopen("resume", 0, colleague).andExpect(status().isConflict());
+        reopen("restore", 1, colleague).andExpect(status().isConflict());
+        reopen("resume", 1, colleague).andExpect(status().isOk());
+        reopen("resume", 1, colleague).andExpect(status().isConflict());
+        mvc.perform(delete(path).param("version", "2").requestAttr(REQUEST_ATTRIBUTE, colleague))
+            .andExpect(status().isNoContent());
+        var restored = read(reopen("restore", 3, colleague).andExpect(status().isOk()));
+        assertEquals(schema, restored.get("columns"));
+        assertTrue(restored.at("/journal/archivedAt").isNull());
+        assertTrue(restored.at("/journal/completedAt").isNull());
+        reopen("restore", 3, colleague).andExpect(status().isConflict());
+        assertEquals(row, read(mvc.perform(get(url + "/" + row.get("id").asString())
+            .requestAttr(REQUEST_ATTRIBUTE, access))));
+        assertEquals(2, read(send("next", body("", "text", "later", "now"))).get("number").asLong());
+        assertEquals(List.of("journal_restored", "journal_resumed"), sql.queryForList("""
+            select event_type from audit_event where journal_id=? and event_type in ('journal_resumed','journal_restored')
+            order by event_type
+            """, String.class, journal));
+    }
+
+    @Test
+    void resumeRejectsOnlyActiveNamesInSameBranch() throws Exception {
+        complete().andExpect(status().isOk());
+        sql.update("""
+            insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+            select organization_id,gen_random_uuid(),template_id,template_version,' журнал ',1,'active',created_by_uid
+            from journal where id=?
+            """, journal);
+        reopen("resume", 1, colleague).andExpect(status().isConflict());
+        sql.update("update journal set name='Другой' where organization_id=? and id<>?", org, journal);
+        sql.update("""
+            insert into journal(organization_id,id,template_id,template_version,name,location_id,status,created_by_uid)
+            select organization_id,gen_random_uuid(),template_id,template_version,name,2,'active',created_by_uid
+            from journal where id=?
+            """, journal);
+        reopen("resume", 1, colleague).andExpect(status().isOk());
+    }
 }

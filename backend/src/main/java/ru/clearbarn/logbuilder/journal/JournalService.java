@@ -156,6 +156,22 @@ class JournalService {
         return detail(journal, settings);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    JournalApi.Detail reopen(JournalAccess access, UUID id, Long version, String expected) {
+        var journal = lockForTransition(access, id, version, expected);
+        if (store.activeNameTaken(journal)) throw conflict("В филиале уже есть активный журнал с таким названием.");
+        var settings = JournalScheduleSettings.from(findSchedule(journal));
+        var action = audit.begin(access);
+        var before = auditData(journal, settings);
+        journal.setStatus("active");
+        journal.setCompletedAt(null);
+        journal.setArchivedAt(null);
+        entities.flush();
+        recordChange(action, journal, "completed".equals(expected) ? "journal_resumed" : "journal_restored",
+            before, settings);
+        return detail(journal, settings);
+    }
+
     private Journal lockForTransition(JournalAccess access, UUID id, Long version, String expected) {
         requireEditor(access);
         var journal = store.find(access, id, LockModeType.PESSIMISTIC_WRITE);
