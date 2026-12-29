@@ -62,6 +62,9 @@ export function isScheduledJournalDay({ schedule, startDate, status }, date) {
       const weekday = (day.getUTCDay() + 6) % 7 + 1
       return week % schedule.interval === 0 && schedule.weekdays.includes(weekday)
     }
+    case 'yearly':
+      return (day.getUTCFullYear() - start.getUTCFullYear()) % schedule.interval === 0 &&
+        day.getUTCMonth() === start.getUTCMonth() && schedule.monthDays.includes(day.getUTCDate())
     case 'monthly': {
       const month = (day.getUTCFullYear() - start.getUTCFullYear()) * 12 + day.getUTCMonth() - start.getUTCMonth()
       if (month % schedule.interval !== 0) return false

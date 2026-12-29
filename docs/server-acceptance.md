@@ -1,5 +1,7 @@
 # Серверная приёмка журнала
 
+Актуальная проверка V19, приёмка по ролям и восстановление описаны в [отчёте № 81](pilot-acceptance.md).
+
 [ServerAcceptanceIT](../backend/src/test/java/ru/clearbarn/logbuilder/acceptance/ServerAcceptanceIT.java) проверяет
 собранный JAR через HTTPS. Тест останавливает приложение и PostgreSQL, запускает их заново с тем же каталогом
 данных и сравнивает ответы API после нового входа.

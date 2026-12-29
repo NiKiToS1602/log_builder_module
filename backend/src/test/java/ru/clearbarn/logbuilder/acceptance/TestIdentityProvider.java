@@ -107,7 +107,7 @@ final class TestIdentityProvider implements AutoCloseable {
         }
         respond(exchange, Map.of("active", true, "client_id", CLIENT, "sub", user.uid(), "scope", "openid",
             "exp", Instant.now().plusSeconds(600).getEpochSecond(), "organization_id", user.organization(),
-            "role", user.role(), "location_scope", "assigned_locations", "allowed_location_ids", List.of(101)));
+            "role", user.role(), "location_scope", user.role().equals("owner") ? "organization" : "assigned_locations", "allowed_location_ids", List.of(101)));
     }
 
     private Map<String, List<String>> form(HttpExchange exchange) throws IOException {

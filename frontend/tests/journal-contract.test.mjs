@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPayload, updatePayload, journalCard, formColumn } from '../journal-contract.js'
+import { maySign } from '../server-entries.js'
 import { eligibleSigners, isJournalArchived } from '../journal-data.js'
 import { normalizeJournalSchedule } from '../journal-schedule.js'
 
@@ -57,8 +58,24 @@ test('all seven confirmation rules match the existing form and distinguish manag
     manager: ['manager'], owner: ['owner'], manager_or_owner: ['manager', 'owner'], selected_members: ['owner'],
   })) {
     const column = formColumn({ type: 'confirmation', confirmationRule, confirmationTiming: 'deferred', approverUids: ['owner'] })
+    const apiColumn = { confirmationRule, approverUids: ['owner'] }
+    assert.deepEqual(employees.filter(({ role }) => maySign({ role, memberUid: role }, apiColumn, 'employee'))
+      .map(e => e.role), expected)
     assert.equal(column.mode, 'later')
     assert.deepEqual(eligibleSigners(column, 'employee', employees).map(e => e.role), expected)
   }
   assert.throws(() => formColumn({ type: 'confirmation', confirmationRule: 'unknown', confirmationTiming: 'on_entry' }))
+})
+
+test('server forms preserve template source, options and description', () => {
+  const request = createPayload({ ...template, system: true, version: 2 }, fields)
+  assert.equal(request.systemTemplateId, template.id)
+  assert.equal(request.templateVersion, 2)
+  assert.ok(!Object.hasOwn(request, 'templateId'))
+  const column = { type: 'select', options: ['Б', 'А'], description: 'Категория' }
+  const form = formColumn(column)
+  assert.equal(form.description, column.description)
+  assert.deepEqual(form.options, column.options)
+  form.options.pop()
+  assert.equal(column.options.length, 2)
 })

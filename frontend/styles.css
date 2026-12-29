@@ -528,3 +528,17 @@ a.primary-button { display: inline-flex; align-items: center; text-decoration: n
   }
   .journal-records th { font-weight: 600; }
 }
+
+/* Journal API forms and audit history */
+.dialog[data-variant="pilot"] { width: min(570px, calc(100vw - 32px)); }
+.pilot-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.pilot-form textarea { min-height: 90px; resize: vertical; font: inherit; border: 1px solid #d7d7d7; border-radius: 9px; padding: 10px; }
+.pilot-check { display: flex; gap: 8px; align-items: center; }
+.pilot-check input { order: -1; width: 18px; height: 18px; accent-color: var(--green); }
+.pilot-actions:not([hidden]) { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; padding-block: 10px; }
+.pilot-row { border-bottom: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
+.pilot-row h4 { margin: 0; color: var(--green-text); }
+.pilot-row dl { display: grid; grid-template-columns: minmax(100px, 30%) 1fr; gap: 8px; }
+.pilot-row dd, .pilot-row p { margin: 0; white-space: pre-wrap; }
+.pilot-row dt { color: var(--muted); }
+.pilot-row img { display: block; max-width: 100%; }

@@ -21,7 +21,7 @@ function locationId(fields, draft) {
 export function createPayload(template, fields, { draft = false } = {}) {
   return {
     ...settings(fields),
-    templateId: template.id,
+    [template.system ? 'systemTemplateId' : 'templateId']: template.id,
     templateVersion: integer(template.version, 0),
     locationId: locationId(fields, draft),
     ...(draft ? { status: 'draft' } : {}),
@@ -44,6 +44,8 @@ const signerRules = new Map([
 export function formColumn(column) {
   const { id, name, type, required, placeholder, minValue, maxValue, fillMode } = column
   const result = { id, name, type: type === 'next_entry_date' ? 'next-date' : type, required }
+  if (column.description != null) result.description = column.description
+  if (column.options != null) result.options = [...column.options]
   if (placeholder != null) result.placeholder = placeholder
   if (minValue != null) result.min = minValue
   if (maxValue != null) result.max = maxValue

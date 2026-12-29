@@ -124,6 +124,10 @@
 					<include>index.html</include>
 					<include>signin.js</include>
 					<include>image.js</include>
+					<include>server-forms.js</include>
+					<include>server-entries.js</include>
+					<include>server-templates.js</include>
+					<include>server-journal.js</include>
 					<include>session.js</include>
 					<include>journal-contract.js</include>
 					<include>journal-schedule.js</include>
