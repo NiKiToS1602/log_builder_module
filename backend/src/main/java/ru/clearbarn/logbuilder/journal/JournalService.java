@@ -23,6 +23,7 @@ import ru.clearbarn.logbuilder.model.journal.JournalSchedule;
 import ru.clearbarn.logbuilder.model.journal.JournalScheduleId;
 import ru.clearbarn.logbuilder.model.shared.OrganizationObjectId;
 import ru.clearbarn.logbuilder.model.template.JournalTemplate;
+import ru.clearbarn.logbuilder.template.SystemTemplates;
 
 @Service
 class JournalService {
@@ -31,7 +32,11 @@ class JournalService {
     private final AuditTrail audit;
     private final JournalDirectory directory;
 
-    JournalService(JournalStore store, EntityManager entities, JournalDirectory directory, AuditTrail audit) {
+    private final SystemTemplates library;
+
+    JournalService(JournalStore store, EntityManager entities, JournalDirectory directory, AuditTrail audit,
+                   SystemTemplates library) {
+        this.library = library;
         this.directory = directory;
         this.store = store;
         this.entities = entities;
@@ -47,7 +52,7 @@ class JournalService {
             throw invalid("При создании доступны только draft и active.");
         }
         validateAssignment(access, request.locationId(), request.responsibleUid(), draft, false);
-        checkTemplate(access, request.templateId(), request.templateVersion());
+        checkTemplate(access, request.templateId(), request.systemTemplateId(), request.templateVersion());
         var action = audit.begin(access);
         var settings = JournalScheduleSettings.from(null).with(request.startDate(), request.schedule(), draft);
 
@@ -55,6 +60,7 @@ class JournalService {
         journal.setKey(new OrganizationObjectId(access.organizationId(), UUID.randomUUID()));
         journal.setName(name);
         journal.setTemplateId(request.templateId());
+        journal.setSystemTemplateId(request.systemTemplateId());
         journal.setTemplateVersion(request.templateVersion());
         journal.setLocationId(request.locationId());
         journal.setResponsibleUid(request.responsibleUid());
@@ -140,7 +146,7 @@ class JournalService {
         var settings = JournalScheduleSettings.from(findSchedule(journal));
         if (settings.startDate() == null) throw invalid("Укажите дату начала журнала.");
         validateAssignment(access, journal.getLocationId(), journal.getResponsibleUid(), false, true);
-        checkTemplate(access, journal.getTemplateId(), journal.getTemplateVersion());
+        checkTemplate(access, journal.getTemplateId(), journal.getSystemTemplateId(), journal.getTemplateVersion());
         var columns = store.columns(journal);
         if (columns.isEmpty()) throw conflict("В журнале нет столбцов.");
         requireAvailableName(journal, journal.getName());
@@ -283,9 +289,13 @@ class JournalService {
         if (store.nameTaken(journal, name)) throw conflict("Журнал с таким названием уже есть.");
     }
 
-    private void checkTemplate(JournalAccess access, UUID id, Long version) {
+    private void checkTemplate(JournalAccess access, UUID id, UUID systemId, Long version) {
         requireVersion(version);
-        if (id == null) throw invalid("Укажите шаблон.");
+        if ((id == null) == (systemId == null)) throw invalid("Выберите ровно один шаблон.");
+        if (systemId != null) {
+            library.requireVersion(systemId, version);
+            return;
+        }
         var template = entities.find(JournalTemplate.class,
             new OrganizationObjectId(access.organizationId(), id), LockModeType.PESSIMISTIC_READ);
         if (template == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Шаблон недоступен.");
@@ -302,6 +312,10 @@ class JournalService {
     private static Map<String, Object> auditData(Journal journal, JournalScheduleSettings settings) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("name", journal.getName());
+        if (journal.getSystemTemplateId() != null) {
+            data.put("systemTemplateId", journal.getSystemTemplateId());
+            data.put("templateVersion", journal.getTemplateVersion());
+        }
         data.put("status", journal.getStatus());
         data.put("version", journal.getVersion());
         data.put("responsibleUid", Objects.toString(journal.getResponsibleUid(), null));

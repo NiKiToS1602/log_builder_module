@@ -17,7 +17,8 @@ import ru.clearbarn.logbuilder.access.JournalAccess.Role;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -390,5 +391,39 @@ class TemplateApiTests {
 
     private JsonNode body(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void versionedSystemLibraryIsReadOnlyAndSeparateFromTenantTemplates() throws Exception {
+        var manager = seed(360);
+        var employee = new JournalAccess(360, manager.memberUid(), Role.EMPLOYEE, Set.of(1L));
+        mvc.perform(get(API + "/system")).andExpect(status().isUnauthorized());
+        var editions = body(read(employee, API + "/system").andExpect(status().isOk()));
+        var id = editions.get(0).get("id").asString();
+        assertTrue(body(read(manager, API)).get("items").isEmpty());
+        update(manager, API + "/" + id, "{\"version\":1}").andExpect(status().isNotFound());
+        archive(manager, API + "/" + id, 1).andExpect(status().isNotFound());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+            () -> sql.update("update system_template_version set name='x' where id=?::uuid", id));
+        String request = """
+            {"name":"Системный %d","systemTemplateId":"%s","templateVersion":%d,"locationId":1}
+            """;
+        var snapshots = new java.util.ArrayList<JsonNode>();
+        for (int version : List.of(1,2,1)) {
+            var card = body(mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE,manager)
+                .contentType("application/json").content(request.formatted(snapshots.size(),id,version)))
+                .andExpect(status().isCreated()));
+            assertEquals(id, card.at("/journal/systemTemplateId").asString());
+            assertEquals(version,card.at("/journal/templateVersion").asInt());
+            assertEquals(version + 1,card.get("columns").size());
+            snapshots.add(card);
+        }
+        assertNotEquals(snapshots.get(0).at("/columns/0/id"),snapshots.get(2).at("/columns/0/id"));
+        assertTrue(body(read(manager,API)).get("items").isEmpty());
+        mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE,employee)
+            .contentType("application/json").content(request.formatted(5,id,1))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/journals").requestAttr(REQUEST_ATTRIBUTE,manager)
+            .contentType("application/json").content(request.formatted(6,id,99))).andExpect(status().isConflict());
+        assertEquals(editions,body(read(employee,API + "/system")));
     }
 }

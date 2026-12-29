@@ -2,6 +2,7 @@ package ru.clearbarn.logbuilder.template;
 
 import io.swagger.v3.oas.annotations.Parameter;
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,7 +26,10 @@ import static ru.clearbarn.logbuilder.template.TemplateApi.*;
 class TemplateController {
     private final TemplateService templates;
 
-    TemplateController(TemplateService templates) {
+    private final SystemTemplates library;
+
+    TemplateController(TemplateService templates, SystemTemplates library) {
+        this.library = library;
         this.templates = templates;
     }
 
@@ -37,6 +41,13 @@ class TemplateController {
         @RequestParam(defaultValue = "false") boolean includeArchived
     ) {
         return templates.list(access, page, size, includeArchived);
+    }
+
+    @GetMapping("/system")
+    List<SystemTemplates.Edition> system(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access
+    ) {
+        return library.list(access);
     }
 
     @GetMapping("/{id}")
