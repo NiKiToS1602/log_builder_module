@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
+import ru.clearbarn.logbuilder.directory.BranchTimeZones;
 import ru.clearbarn.logbuilder.audit.AuditTrail;
 import ru.clearbarn.logbuilder.model.entry.CellAttachment;
 import ru.clearbarn.logbuilder.model.entry.CellConfirmation;
@@ -25,13 +26,15 @@ import ru.clearbarn.logbuilder.model.shared.OrganizationObjectId;
 
 @Service
 class EntryService {
+    private final BranchTimeZones zones;
     private final JournalStore journals;
     private final EntryStore entries;
     private final EntryFields fields;
     private final EntityManager entities;
     private final AuditTrail audit;
 
-    EntryService(JournalStore journals, EntryStore entries, EntryFields fields, EntityManager entities, AuditTrail audit) {
+    EntryService(BranchTimeZones zones, JournalStore journals, EntryStore entries, EntryFields fields, EntityManager entities, AuditTrail audit) {
+        this.zones = zones;
         this.journals = journals;
         this.entries = entries;
         this.fields = fields;
@@ -82,7 +85,8 @@ class EntryService {
         entities.flush(); // The insert trigger allocates the number inside this transaction.
 
         var columns = journals.columns(journal);
-        var cells = fields.build(access, actor.primaryLocationId(), entry, columns, request, images.keySet());
+        var cells = fields.build(access, actor.primaryLocationId(), entry, columns, request, images.keySet(),
+            entry.getCreatedAt().atZone(zones.zone(access, journal.getLocationId())).toLocalDate());
         cells.forEach(entities::persist);
         var signatures = new ArrayList<CellConfirmation>();
         for (var cell : cells) {

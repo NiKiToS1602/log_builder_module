@@ -1,6 +1,6 @@
 import { journalDirectory } from './data.js'
 import { getJournals } from './journal-data.js'
-import { isScheduledJournalDay, localDate, nextEntryDates, weekdays } from './journal-schedule.js'
+import { branchDate, isScheduledJournalDay, localDate, nextEntryDates, weekdays } from './journal-schedule.js'
 import { journalLocationChoices, journalLocationKey, routeLink } from './journals.js'
 import { element, filterSelect, searchField, showDialog } from './ui.js'
 
@@ -23,11 +23,15 @@ export function renderCalendar(page, actionBar) {
   const { locations } = journalDirectory()
   const { wrapper: branch, select: byLocation } = filterSelect('По филиалу',
     journalLocationChoices(locations, activeJournals.map(({ journal }) => journal)))
-  byLocation.addEventListener('change', update)
-
-  const now = new Date()
-  const today = localDate(now)
-  let month = new Date(now.getFullYear(), now.getMonth(), 1)
+  function selectedToday() {
+    const branch = locations.find(item => String(item.id) === byLocation.value)
+    return branchDate(new Date(), branch?.time_zone)
+  }
+  let month = new Date(selectedToday().slice(0, 7) + '-01T12:00:00')
+  byLocation.addEventListener('change', () => {
+    month = new Date(selectedToday().slice(0, 7) + '-01T12:00:00')
+    update()
+  })
 
   const calendar = element('section', 'calendar')
   calendar.setAttribute('aria-labelledby', 'calendar-month')
@@ -54,6 +58,7 @@ export function renderCalendar(page, actionBar) {
   }
 
   function update() {
+    const today = selectedToday()
     const year = month.getFullYear()
     const monthIndex = month.getMonth()
     const start = (month.getDay() + 6) % 7

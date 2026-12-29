@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -155,7 +156,7 @@ class EntryApiTests {
             var row = sheet.getRow(3);
             assertEquals(CellType.STRING, row.getCell(6).getCellType());
             assertEquals(expression, row.getCell(6).getStringCellValue());
-            assertEquals("2028-02-29", row.getCell(10).getStringCellValue());
+            assertEquals(items.get(1).at("/entry/createdAt").asString().substring(0, 10), row.getCell(10).getStringCellValue());
             assertEquals("—", row.getCell(11).getStringCellValue());
             assertEquals("Ожидает подтверждения", row.getCell(15).getStringCellValue());
             assertTrue(row.getCell(16).getStringCellValue().contains("Автор (Сотрудник)"));
@@ -167,7 +168,7 @@ class EntryApiTests {
             assertEquals(2, pdf.getNumberOfPages());
             assertEquals(2, text.split("ИСТОРИЯ ЖУРНАЛА", -1).length - 1);
             assertTrue(text.indexOf("Вторая строка") >= 0 && text.indexOf("Вторая строка") < text.indexOf(expression));
-            for (var value : List.of("2028-02-29", "—", "Ожидает подтверждения", "Автор (Сотрудник)",
+            for (var value : List.of(items.get(1).at("/entry/createdAt").asString().substring(0, 10), "—", "Ожидает подтверждения", "Автор (Сотрудник)",
                     "осмотр.png", "num вне диапазона")) {
                 assertTrue(text.contains(value), text);
             }
@@ -304,7 +305,7 @@ class EntryApiTests {
         assertTrue(Instant.parse(row.get("createdAt").asString()).isAfter(start));
         assertEquals(1, values.get(fields.get("№")).asInt());
         assertEquals("осмотр", values.get(fields.get("text")).asString());
-        assertEquals("2028-02-29", values.get(fields.get("today")).asString());
+        assertEquals(row.get("createdAt").asString().substring(0, 10), values.get(fields.get("today")).asString());
         assertEquals("2028-03-01", values.get(fields.get("next")).asString());
         assertEquals(author.toString(), values.get(fields.get("author")).asString());
         assertEquals(2, values.get(fields.get("primary")).asInt());
@@ -888,7 +889,7 @@ class EntryApiTests {
             values (?,?,'2099-12-01','day',1)
             """, org, journal);
         var request = body("", "text", "now").replace("\"clientDate\":\"2028-02-29\",", "");
-        send("date", request).andExpect(status().is(422));
+        send("server-date", request).andExpect(status().isCreated());
         send("date", body("", "text", "now").replace("2028-02-29", "2027-02-29")).andExpect(status().is(422));
         send("date", body("", "text", "now", "today").replace("\"clientDate\":\"2028-02-29\",", ""))
             .andExpect(status().isCreated());
@@ -1065,6 +1066,57 @@ class EntryApiTests {
                 .andReturn().getResponse().getContentAsByteArray())) {
             var text = new PDFTextStripper().getText(pdf);
             for (var value : List.of("Первая","Вторая","Да","Нет")) assertTrue(text.contains(value));
+        }
+    }
+
+    @Test
+    void zoneOverrideSurvivesDirectoryRefreshAndProtectsScope() throws Exception {
+        var path = "/api/v1/directory/locations/1/time-zone";
+        var owner = new JournalAccess(org, author, JournalAccess.Role.OWNER, Set.of(1L));
+        var zone = "{\"timeZone\":\"Asia/Yekaterinburg\"}";
+        assertEquals("UTC", read(mvc.perform(get(path).requestAttr(REQUEST_ATTRIBUTE, access))).get("timeZone").asString());
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,colleague).contentType("application/json").content(zone))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(path.replace("/1/", "/2/")).requestAttr(REQUEST_ATTRIBUTE,owner)
+            .contentType("application/json").content(zone)).andExpect(status().isNotFound());
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,owner).contentType("application/json")
+            .content("{\"timeZone\":\"+05:00\"}")).andExpect(status().is(422));
+        mvc.perform(put(path).requestAttr(REQUEST_ATTRIBUTE,owner).contentType("application/json").content(zone))
+            .andExpect(status().isOk());
+        sql.update("update directory_location set source_payload='{\"time_zone\":\"Europe/Moscow\"}' where organization_id=?",org);
+        var options = read(mvc.perform(get("/api/v1/directory/options").requestAttr(REQUEST_ATTRIBUTE,access)));
+        assertEquals("Asia/Yekaterinburg",options.at("/locations/0/timeZone").asString());
+        assertEquals("Europe/Moscow",options.at("/locations/1/timeZone").asString());
+        var row = read(send("zone",body("", "text","now")));
+        assertEquals(Instant.parse(row.get("createdAt").asString()).atZone(java.time.ZoneId.of("Asia/Yekaterinburg"))
+            .toLocalDate().toString(),row.get("values").get(fields.get("today")).asString());
+        var setting = read(mvc.perform(delete(path).requestAttr(REQUEST_ATTRIBUTE,owner)).andExpect(status().isOk()));
+        assertEquals("Europe/Moscow",setting.get("timeZone").asString());
+        assertEquals("directory",setting.get("source").asString());
+    }
+
+    @Test
+    void historyUsesLocalMidnightAndBothCalendarBoundaries() throws Exception {
+        var id = read(send("midnight",body("", "text","now"))).get("id").asString();
+        sql.update("update directory_location set zone_override='Asia/Yekaterinburg' where organization_id=?",org);
+        for (String instant : List.of("2026-12-01T18:59:59Z","2026-12-01T19:00:00Z",
+                "2026-12-02T18:59:59.999999Z","2026-12-02T19:00:00Z")) {
+            sql.update("""
+                insert into audit_event(organization_id,id,journal_id,entry_id,event_type,actor_uid,
+                    actor_name_snapshot,actor_role_snapshot,occurred_at,request_id)
+                values (?,gen_random_uuid(),?,?,'entry_created',?,'Смена','employee',?::timestamptz,gen_random_uuid())
+                """,org,journal,UUID.fromString(id),other,instant);
+        }
+        String filter = "?from=2026-12-02&to=2026-12-02&actorUid=" + other;
+        var rows = read(mvc.perform(get(history + filter).requestAttr(REQUEST_ATTRIBUTE,access))).get("items");
+        assertEquals(2, rows.size());
+        assertEquals("2026-12-01T19:00:00Z",rows.at("/1/occurredAt").asString());
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx",filter)))) {
+            assertEquals("2026-12-02T00:00+05:00",book.getSheetAt(0).getRow(3).getCell(1).getStringCellValue());
+        }
+        try (var pdf = Loader.loadPDF(export("pdf",filter))) {
+            assertEquals(2,pdf.getNumberOfPages());
+            assertTrue(new PDFTextStripper().getText(pdf).contains("2026-12-02T00:00+05:00"));
         }
     }
 }

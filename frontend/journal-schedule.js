@@ -19,6 +19,15 @@ export function formatJournalDate(date) {
   return date.split('-').reverse().join('.')
 }
 
+export function branchDate(instant, timeZone = 'UTC') {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant)
+  } catch (error) {
+    if (error instanceof RangeError && timeZone !== 'UTC') return branchDate(instant)
+    throw error
+  }
+}
+
 export function localDate(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((part) => String(part).padStart(2, '0')).join('-')

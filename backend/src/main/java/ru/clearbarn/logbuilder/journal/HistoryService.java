@@ -11,15 +11,18 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import ru.clearbarn.logbuilder.access.JournalAccess;
+import ru.clearbarn.logbuilder.directory.BranchTimeZones;
 import ru.clearbarn.logbuilder.model.journal.Journal;
 
 @Service
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class HistoryService {
+    private final BranchTimeZones zones;
     private final JournalStore journals;
     private final HistoryStore history;
 
-    HistoryService(JournalStore journals, HistoryStore history) {
+    HistoryService(BranchTimeZones zones, JournalStore journals, HistoryStore history) {
+        this.zones = zones;
         this.journals = journals;
         this.history = history;
     }
@@ -27,17 +30,19 @@ class HistoryService {
     HistoryApi.Page list(JournalAccess access, UUID journalId, HistoryApi.Filter filter, int limit, String cursor) {
         var journal = find(access, journalId, filter);
         if (limit < 1 || limit > 100) throw badRequest("Размер страницы должен быть от 1 до 100.");
-        return history.page(journal, filter, limit, HistoryStore.Cursor.parse(cursor));
+        return history.page(journal, filter, limit, HistoryStore.Cursor.parse(cursor),
+            zones.zone(access, journal.getLocationId()));
     }
 
     byte[] export(JournalAccess access, UUID journalId, HistoryApi.Filter filter, String format) throws IOException {
         var journal = find(access, journalId, filter);
-        var layout = new HistoryLayout(journal.getName(), journals.columns(journal));
+        var zone = zones.zone(access, journal.getLocationId());
+        var layout = new HistoryLayout(journal.getName(), journals.columns(journal), zone);
         try (HistoryReport report = "pdf".equals(format) ? new PdfHistoryReport() : new ExcelHistoryReport()) {
             report.start(layout.title(), layout.headers());
             HistoryStore.Cursor cursor = null;
             do {
-                var page = history.page(journal, filter, 100, cursor);
+                var page = history.page(journal, filter, 100, cursor, zone);
                 for (var event : page.items()) report.row(layout.values(event));
                 cursor = HistoryStore.Cursor.parse(page.nextCursor());
                 history.clearBatch();

@@ -125,6 +125,7 @@
 					<include>signin.js</include>
 					<include>session.js</include>
 					<include>journal-contract.js</include>
+					<include>journal-schedule.js</include>
 					<include>data.js</include>
 					<include>directory.js</include>
 					<include>ui.js</include>

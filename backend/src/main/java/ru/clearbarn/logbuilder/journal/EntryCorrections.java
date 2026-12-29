@@ -66,7 +66,7 @@ class EntryCorrections {
             throw invalid("Нельзя менять подписи, номер или автоматические поля.");
         }
         var input = new EntryApi.Create(before.schemaVersion(), change.values(), change.skippedColumns(), null);
-        for (var cell : fields.build(access, null, entry, columns, input, images.keySet())) {
+        for (var cell : fields.build(access, null, entry, columns, input, images.keySet(), null)) {
             if ("image".equals(cell.getFieldType())) {
                 var old = entities.find(CellAttachment.class, cell.getKey());
                 var image = images.get(cell.getKey().fieldId().toString());

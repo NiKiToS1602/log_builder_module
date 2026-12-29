@@ -3,7 +3,7 @@ package ru.clearbarn.logbuilder.journal;
 import jakarta.persistence.EntityManager;
 import java.time.DateTimeException;
 import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +58,7 @@ class HistoryStore {
         entities.clear();
     }
 
-    HistoryApi.Page page(Journal journal, HistoryApi.Filter filter, int limit, Cursor cursor) {
+    HistoryApi.Page page(Journal journal, HistoryApi.Filter filter, int limit, Cursor cursor, ZoneId zone) {
         var hql = new StringBuilder("""
             select a.key.id, a.occurredAt, a.eventType, a.actorUid, a.actorNameSnapshot, a.actorRoleSnapshot,
                    cast(function('jsonb_extract_path_text', a.afterData, 'columnId') as string), e, a.beforeData, a.afterData
@@ -72,11 +72,11 @@ class HistoryStore {
         params.put("journal", journal.getKey().id());
         if (filter.from() != null) {
             hql.append(" and a.occurredAt >= :start");
-            params.put("start", filter.from().atStartOfDay().toInstant(ZoneOffset.UTC));
+            params.put("start", filter.from().atStartOfDay(zone).toInstant());
         }
         if (filter.to() != null) {
             hql.append(" and a.occurredAt < :end");
-            params.put("end", filter.to().plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+            params.put("end", filter.to().plusDays(1).atStartOfDay(zone).toInstant());
         }
         if (filter.actorUid() != null) {
             hql.append(" and a.actorUid = :actor");

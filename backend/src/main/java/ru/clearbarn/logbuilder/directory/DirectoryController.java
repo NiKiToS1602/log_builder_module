@@ -11,7 +11,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -30,13 +34,39 @@ class DirectoryController {
     private final JsonMapper json;
     private final ObjectProvider<LocalDirectoryPreview> preview;
     private final JournalDirectory directory;
+    private final BranchTimeZones zones;
 
     DirectoryController(JdbcTemplate sql, JsonMapper json, ObjectProvider<LocalDirectoryPreview> preview,
-            JournalDirectory directory) {
+            JournalDirectory directory, BranchTimeZones zones) {
+        this.zones = zones;
         this.sql = sql;
         this.json = json;
         this.preview = preview;
         this.directory = directory;
+    }
+
+    private static final String ZONE = "/api/v1/directory/locations/{locationId}/time-zone";
+
+    @GetMapping(ZONE)
+    BranchTimeZones.Setting zone(
+            @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+            @PathVariable long locationId) {
+        return zones.get(access, locationId);
+    }
+
+    @PutMapping(ZONE)
+    BranchTimeZones.Setting updateZone(
+            @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+            @PathVariable long locationId, @RequestBody BranchTimeZones.Update request) {
+        if (request.timeZone() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите timeZone.");
+        return zones.set(access, locationId, request.timeZone());
+    }
+
+    @DeleteMapping(ZONE)
+    BranchTimeZones.Setting resetZone(
+            @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+            @PathVariable long locationId) {
+        return zones.set(access, locationId, null);
     }
 
     @GetMapping("/api/v1/directory/options")
@@ -68,7 +98,9 @@ class DirectoryController {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Справочник ещё загружается.");
         }
         var locations = sql.query("""
-            select source_payload::text from directory_location
+            select (case when zone_override is null then source_payload
+                         else source_payload || jsonb_build_object('time_zone', zone_override) end)::text
+            from directory_location
             where organization_id=? and is_removed=false and source_payload is not null
             order by lower(name), location_id
             """, (row, index) -> json.readTree(row.getString(1)), organization);

@@ -1,3 +1,5 @@
+import { branchDate } from './journal-schedule.js'
+
 // Boundary between the browser form model and /api/v1/journals.
 // These projections never invent a server version or upload browser-only entries.
 function integer(value, minimum) {
@@ -59,11 +61,12 @@ export function formColumn(column) {
   return result
 }
 
-export function journalCard({ journal, columns, startDate, schedule }) {
+export function journalCard({ journal, columns, startDate, schedule }, zone = 'UTC') {
+  const closed = journal.completedAt ?? journal.archivedAt
   return {
     ...journal, locationId: journal.status === 'draft' && journal.locationId == null
       ? undefined : String(integer(journal.locationId, 1)), employeeId: journal.responsibleUid,
     startDate, schedule, columns: columns.toSorted((a, b) => a.position - b.position).map(formColumn),
-    completedDate: (journal.completedAt ?? journal.archivedAt)?.slice(0, 10),
+    completedDate: closed ? branchDate(new Date(closed), zone) : undefined,
   }
 }
