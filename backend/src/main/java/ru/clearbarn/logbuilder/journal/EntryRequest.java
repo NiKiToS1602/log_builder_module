@@ -40,6 +40,19 @@ final class EntryRequest {
         }
     }
 
+    static EntryApi.Correction correction(byte[] body) {
+        try {
+            var change = JSON.readValue(body, EntryApi.Correction.class);
+            if (change == null || change.version() == null || change.version() < 0 || change.values() == null
+                    || change.reason() == null || change.reason().isBlank() || change.reason().indexOf(0) >= 0) {
+                throw invalid("Передайте версию записи, причину исправления и объект values.");
+            }
+            return change;
+        } catch (JacksonException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректный JSON исправления.");
+        }
+    }
+
     static String hash(EntryApi.Create request, Map<String, EntryImage> images) {
         // Keep hashes from JSON-only clients stable across upgrades.
         if (images.isEmpty()) return sha256(JSON.writeValueAsBytes(request));

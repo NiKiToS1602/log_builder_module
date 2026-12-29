@@ -59,7 +59,7 @@ class HistoryService {
         if (filter.from() != null && filter.to() != null && filter.from().isAfter(filter.to())) {
             throw badRequest("Начало периода позже его окончания.");
         }
-        if (filter.eventType() != null && !List.of("entry_created", "entry_confirmed").contains(filter.eventType())) {
+        if (filter.eventType() != null && !List.of("entry_created", "entry_confirmed", "entry_corrected").contains(filter.eventType())) {
             throw badRequest("Неизвестный тип события.");
         }
         return journal;

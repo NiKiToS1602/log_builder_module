@@ -65,7 +65,7 @@ class EntryStore {
         var rows = new LinkedHashMap<UUID, EntryApi.Detail>();
         for (var entry : entries) {
             var id = entry.getKey().id();
-            rows.put(id, new EntryApi.Detail(id, entry.getNumber(), journal.getTemplateVersion(),
+            rows.put(id, new EntryApi.Detail(id, entry.getNumber(), journal.getTemplateVersion(), entry.getVersion(),
                 entry.getAuthorUid(), entry.getCreatedAt(), new LinkedHashMap<>(), new ArrayList<>(),
                 new LinkedHashMap<>(), new ArrayList<>()));
         }

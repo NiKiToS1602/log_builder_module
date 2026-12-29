@@ -16,8 +16,11 @@ record HistoryLayout(String title, List<JournalApi.Column> columns) {
 
     List<String> values(HistoryApi.Event event) {
         var entry = event.entry();
-        String action = "entry_created".equals(event.eventType()) ? "Добавлена запись"
-            : "Подтверждение • " + name(event.columnId());
+        String action = switch (event.eventType()) {
+            case "entry_created" -> "Добавлена запись";
+            case "entry_corrected" -> "Исправление " + event.after().get("version") + " • " + event.after().get("reason");
+            default -> "Подтверждение • " + name(event.columnId());
+        };
         var values = new ArrayList<>(List.of(Long.toString(entry.number()), event.occurredAt().toString(),
             action, event.actorName(), role(event.actorRole())));
         for (var column : columns) {

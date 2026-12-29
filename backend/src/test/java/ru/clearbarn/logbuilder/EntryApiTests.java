@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
@@ -943,5 +944,76 @@ class EntryApiTests {
             from journal where id=?
             """, journal);
         reopen("resume", 1, colleague).andExpect(status().isOk());
+    }
+
+    private ResultActions correction(String id, JournalAccess actor, String data) throws Exception {
+        return mvc.perform(patch(url + "/" + id).requestAttr(REQUEST_ATTRIBUTE, actor)
+            .contentType("application/json").content(data));
+    }
+
+    private String fixText() {
+        return """
+            {"version":0,"reason":"Опечатка","values":{"%s":"Исправлено"}}
+            """.formatted(fields.get("text"));
+    }
+
+    @Test
+    void correctionsKeepHistoryAndProtectSignatures() throws Exception {
+        var id = read(send("a", body("\"text\":\"Было\"", "now"))).get("id").asString();
+        correction(id, access, fixText()).andExpect(status().isForbidden());
+        correction(id, new JournalAccess(org, other, JournalAccess.Role.OWNER, Set.of(1L)), fixText())
+            .andExpect(status().isForbidden());
+        correction(id, new JournalAccess(org, other, JournalAccess.Role.MANAGER, Set.of(2L)), fixText())
+            .andExpect(status().isNotFound());
+        correction(id, colleague, fixText().replace("Опечатка", "  ")).andExpect(status().is(422));
+        for (String invalid : List.of("later","now","№","author","num")) {
+            correction(id, colleague, fixText().replace(fields.get("text"),fields.get(invalid)))
+                .andExpect(status().is(422));
+        }
+        var result = read(correction(id, colleague, fixText()).andExpect(status().isOk()));
+        assertEquals(1, result.get("version").asInt());
+        assertEquals(author.toString(), result.get("authorUid").asString());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
+        confirm(id, colleague, "confirmed").andExpect(status().isOk());
+        correction(id, colleague, fixText().replace(":0", ":1")).andExpect(status().isConflict());
+        var events = read(mvc.perform(get(history).requestAttr(REQUEST_ATTRIBUTE, colleague)
+            .param("eventType","entry_corrected")).andExpect(status().isOk())).get("items");
+        assertEquals(1, events.size());
+        var event = events.get(0);
+        assertEquals(other.toString(), event.get("actorUid").asString());
+        assertEquals("Опечатка", event.at("/after/reason").asString());
+        assertEquals("Было", event.at("/before/values/" + fields.get("text")).asString());
+        assertEquals("Исправлено", event.at("/after/values/" + fields.get("text")).asString());
+        try (var pdf = Loader.loadPDF(export("pdf","?eventType=entry_created"))) {
+            assertTrue(new PDFTextStripper().getText(pdf).contains("Исправлено"));
+        }
+        try (var xlsx = new XSSFWorkbook(new ByteArrayInputStream(export("xlsx","?eventType=entry_created")))) {
+            assertEquals("Исправлено", xlsx.getSheetAt(0).getRow(2).getCell(6).getStringCellValue());
+        }
+    }
+
+    @Test
+    void correctionRacingSignatureCannotChangeSignedValue() throws Exception {
+        var id = read(send("race", body("\"text\":\"До\"", "now"))).get("id").asString();
+        var result = ConcurrentRequests.statuses(() -> correction(id, colleague, fixText()),
+            () -> confirm(id, colleague, "sign"));
+        assertTrue(result.equals(List.of(200, 200)) || result.equals(List.of(200, 409)));
+        assertEquals(1, count("cell_confirmation"));
+        var entry = read(mvc.perform(get(url + "/" + id).requestAttr(REQUEST_ATTRIBUTE, access)));
+        assertEquals(result.contains(409) ? "До" : "Исправлено",entry.get("values").get(fields.get("text")).asString());
+        assertThrows(DataIntegrityViolationException.class, () -> sql.update(
+            "update entry_cell set text_value='x' where entry_id=? and field_type='text'", UUID.fromString(id)));
+    }
+
+    @Test
+    void correctionRejectsClosedAndInlineSignedRecords() throws Exception {
+        var id = read(send("closed", body("", "now","text","later"))).get("id").asString();
+        var signed = read(send("inline", body("\"now\":true", "text","later"))).get("id").asString();
+        correction(signed, colleague, fixText()).andExpect(status().isConflict());
+        complete().andExpect(status().isOk());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
+        mvc.perform(delete("/api/v1/journals/" + journal).param("version","1").requestAttr(REQUEST_ATTRIBUTE,colleague))
+            .andExpect(status().isNoContent());
+        correction(id, colleague, fixText()).andExpect(status().isConflict());
     }
 }

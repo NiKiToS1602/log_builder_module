@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -31,7 +32,10 @@ import static ru.clearbarn.logbuilder.access.JournalAccess.REQUEST_ATTRIBUTE;
 class EntryController {
     private final EntryService entries;
 
-    EntryController(EntryService entries) {
+    private final EntryCorrections corrections;
+
+    EntryController(EntryService entries, EntryCorrections corrections) {
+        this.corrections = corrections;
         this.entries = entries;
     }
 
@@ -61,6 +65,27 @@ class EntryController {
     private ResponseEntity<EntryApi.Detail> created(UUID journalId, EntryApi.Detail result) {
         return ResponseEntity.created(URI.create("/api/v1/journals/" + journalId + "/entries/" + result.id()))
             .body(result);
+    }
+
+    @PatchMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    EntryApi.Detail correct(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id,
+        @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
+            content = @Content(schema = @Schema(implementation = EntryApi.Correction.class)))
+        @RequestBody byte[] body
+    ) {
+        return corrections.correct(access, journalId, id, EntryRequest.correction(body), Map.of());
+    }
+
+    @PatchMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    EntryApi.Detail correctWithImages(
+        @Parameter(hidden = true) @RequestAttribute(name = REQUEST_ATTRIBUTE, required = false) JournalAccess access,
+        @PathVariable UUID journalId, @PathVariable UUID id, @RequestPart("entry") byte[] body,
+        MultipartHttpServletRequest request
+    ) {
+        return corrections.correct(access, journalId, id, EntryRequest.correction(body),
+            entries.readImages(access, journalId, request.getMultiFileMap()));
     }
 
     @PostMapping("/{id}/cells/{columnId}/confirm")
